@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("CodexQuota 安装程序")]
 [assembly: AssemblyProduct("CodexQuota")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
 
 namespace CodexQuotaSetup
 {
@@ -21,7 +21,7 @@ namespace CodexQuotaSetup
     {
         const string Product = "{15657FE8-F8CB-4C4E-B55B-C8B6A622D1CF}";
         const string AppComponent = "{CE0DD975-BFCE-4889-BDC6-97E959EB290F}";
-        const string Release = "1.3.0";
+        const string Release = "1.3.1";
         const string AppName = "CodexQuota.exe";
         [DllImport("msi.dll",CharSet=CharSet.Unicode)] static extern int MsiQueryProductState(string product);
         [DllImport("msi.dll",CharSet=CharSet.Unicode)] static extern int MsiGetProductInfo(string product,string property,StringBuilder value,ref int length);
@@ -398,7 +398,7 @@ namespace CodexQuotaSetup
                     if (current!=null) Console.WriteLine("Detected directory: "+InstalledFolder());
                     return 0;
                 }
-                foreach(string state in new[]{null,"1.2.0",Release}) {
+                foreach(string state in new[]{null,"1.3.0",Release}) {
                     using (var f=new Setup(state,@"D:\CodexQuota")) {
                         f.CreateControl();
                         foreach(Control child in f.Controls) {var handle=child.Handle;}

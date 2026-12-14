@@ -4,7 +4,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
 [assembly: System.Reflection.AssemblyTitle("CodexQuota")]
 
 namespace CodexQuota
@@ -45,7 +45,7 @@ namespace CodexQuota
         int displayed = -2;
         bool lightTaskbar;
         int iconPixels;
-        DateTime lastQuery;
+        DateTimeOffset lastQuery;
         Icon current;
         readonly EventWaitHandle stopSignal;
         readonly RegisteredWaitHandle stopRegistration;
@@ -95,7 +95,6 @@ namespace CodexQuota
             SystemEvents.UserPreferenceChanged+=OnThemeChanged;
             SystemEvents.DisplaySettingsChanged+=OnThemeChanged;
             timer.Tick += delegate { Check(); };
-            timer.Start();
             Refresh();
         }
 
@@ -133,13 +132,15 @@ namespace CodexQuota
         void Check()
         {
             if (busy || closed || exiting) return;
-            var elapsed=DateTime.UtcNow-lastQuery;
-            if (elapsed>=Period || elapsed<TimeSpan.Zero || (data!=null && data.Expired(DateTime.Now))) {
+            var now=DateTimeOffset.Now;
+            var elapsed=now-lastQuery;
+            if (data==null || elapsed>=Period || elapsed<TimeSpan.Zero || data.Expired(now)) {
                 Refresh();
                 return;
             }
             UpdateCountdown();
-            timer.Interval=(int)Math.Max(100,Math.Min(15000,Math.Ceiling((Period-elapsed).TotalMilliseconds)));
+            var delay=data.NextTick(now,Period-elapsed);
+            timer.Interval=(int)Math.Max(100,Math.Ceiling(delay.TotalMilliseconds));
             timer.Start();
         }
 
@@ -148,14 +149,15 @@ namespace CodexQuota
             if (busy || closed || exiting) return;
             timer.Stop();
             busy=true;
-            if (data!=null && (data.Expired(DateTime.Now) || DateTime.UtcNow-lastQuery>Period+TimeSpan.FromMinutes(5))) data=null;
+            var now=DateTimeOffset.Now;
+            if (data!=null && (data.Expired(now) || now-lastQuery>Period+TimeSpan.FromMinutes(5))) data=null;
             UpdateDisplay();
             var result=await System.Threading.Tasks.Task.Run(() => Query.Read());
             if (closed) return;
             if (exiting) { ExitThread(); return; }
             data=result;
             busy=false;
-            lastQuery=DateTime.UtcNow;
+            lastQuery=DateTimeOffset.Now;
             UpdateDisplay();
             Check();
         }
@@ -171,7 +173,8 @@ namespace CodexQuota
         void UpdateCountdown()
         {
             string tip=data==null ? "Codex · 正在查询剩余额度…" : data.Tip();
-            if (tip!=tray.Text) tray.Text=tip;
+            if (tip==tray.Text) return;
+            tray.Text=tip;
             if (card.Visible) {
                 card.AccessibleName=tip;
                 card.Invalidate();

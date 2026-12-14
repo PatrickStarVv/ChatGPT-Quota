@@ -82,7 +82,7 @@ CREATE TABLE ~Icon~ (~Name~ CHAR(72) NOT NULL, ~Data~ OBJECT NOT NULL PRIMARY KE
     Add-InstallerProperty 'ProductName' $name
     Add-InstallerProperty 'ProductLanguage' '1033'
     Add-InstallerProperty 'Manufacturer' 'CodexQuota'
-    Add-InstallerProperty 'ProductVersion' '1.3.0'
+    Add-InstallerProperty 'ProductVersion' '1.3.1'
     Add-InstallerProperty 'ARPNOMODIFY' '1'
     Add-InstallerProperty 'ARPNOREPAIR' '1'
     Add-InstallerProperty 'ARPPRODUCTICON' 'Quota.ico'

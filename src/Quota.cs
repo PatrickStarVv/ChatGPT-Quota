@@ -33,12 +33,12 @@ namespace CodexQuota
             }
         }
 
-        public DateTime? Reset
+        public DateTimeOffset? Reset
         {
             get {
                 long sec = resetsAt ?? 0;
                 if (sec <= 0 || sec > 253402300799L) return null;
-                return DateTimeOffset.FromUnixTimeSeconds(sec).LocalDateTime;
+                return DateTimeOffset.FromUnixTimeSeconds(sec).ToLocalTime();
             }
         }
 
@@ -55,11 +55,12 @@ namespace CodexQuota
         // Subtract instants, not local clock values, so a timezone change cannot skew the duration.
         public string Countdown(DateTimeOffset now)
         {
-            if (!Reset.HasValue) return "";
-            var left=DateTimeOffset.FromUnixTimeSeconds(resetsAt.Value)-now;
+            var reset=Reset;
+            if (!reset.HasValue) return "";
+            var left=reset.Value-now;
             if (left<=TimeSpan.Zero) return "";
             if (left.TotalMinutes<1) return "<1m";
-            if (left.Days>0) return left.Days+"d"+(left.Hours==0 ? "" : " "+left.Hours+"h");
+            if (left.Days>0) return left.Days+"d "+left.Hours+"h";
             if (left.Hours>0) return left.Hours+"h"+(left.Minutes==0 ? "" : " "+left.Minutes+"m");
             return left.Minutes+"m";
         }
@@ -93,7 +94,7 @@ namespace CodexQuota
 
     internal sealed class Snapshot
     {
-        public readonly DateTime Time = DateTime.Now;
+        public readonly DateTimeOffset Time = DateTimeOffset.Now;
         public string Plan = "";
         public QuotaWindow[] Windows = new QuotaWindow[0];
         public string Error;
@@ -117,9 +118,29 @@ namespace CodexQuota
             return new Snapshot { Plan = plan.ToUpperInvariant(), Windows = windows };
         }
 
-        public bool Expired(DateTime now)
+        public bool Expired(DateTimeOffset now)
         {
-            return Windows.Any(w => w.Reset.HasValue && w.Reset.Value > Time && now >= w.Reset.Value);
+            foreach (var window in Windows) {
+                var reset=window.Reset;
+                if (reset>Time && now>=reset) return true;
+            }
+            return false;
+        }
+
+        // A local display tick never initiates a query unless a reset or refresh is due.
+        public TimeSpan NextTick(DateTimeOffset now,TimeSpan untilQuery)
+        {
+            var delay=untilQuery < TimeSpan.FromMinutes(1) ? untilQuery : TimeSpan.FromMinutes(1);
+            foreach (var window in Windows) {
+                var reset=window.Reset;
+                if (!reset.HasValue || reset.Value<=now) continue;
+                var left=reset.Value-now;
+                var step=left.Days>0 ? TimeSpan.TicksPerHour : TimeSpan.TicksPerMinute;
+                // Whole units drop just after the boundary. The last minute ends at the reset.
+                var next=left.TotalMinutes<1 ? left : TimeSpan.FromTicks(left.Ticks%step+TimeSpan.TicksPerMillisecond);
+                if (next<delay) delay=next;
+            }
+            return delay;
         }
 
         public string Tip()
@@ -138,6 +159,13 @@ namespace CodexQuota
             string tip = "Codex 剩余";
             foreach (var w in Windows)
                 tip += "\n" + w.Label + " " + w.Remaining + "% " + w.ResetTip(now,true);
+            if (tip.Length<=63) return tip;
+            // Keep both countdowns even when the two local reset times would exceed NotifyIcon.Text.
+            tip="Codex 剩余";
+            foreach (var w in Windows) {
+                string duration=w.Countdown(now);
+                tip+="\n"+w.Label+" "+w.Remaining+"% "+(duration.Length>0 ? duration : w.ResetStatus);
+            }
             return tip.Length <= 63 ? tip : "Codex · 最低剩余 " + Remaining + "%\n单击查看各周期";
         }
     }
@@ -158,7 +186,7 @@ namespace CodexQuota
         {
             var json = new JavaScriptSerializer();
             p.StandardInput.AutoFlush = true;
-            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""Codex Quota"",""version"":""1.3.0""}}}");
+            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""Codex Quota"",""version"":""1.3.1""}}}");
             var clock = Stopwatch.StartNew();
             for (;;) {
                 int timeout = 25000 - (int)clock.ElapsedMilliseconds;
