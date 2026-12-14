@@ -1,0 +1,13 @@
+build/
+*.exe
+*.msi
+*.cab
+*.bak
+*.log
+*.pdb
+*.user
+*.tmp
+.vs/
+.vscode/
+Thumbs.db
+Desktop.ini
