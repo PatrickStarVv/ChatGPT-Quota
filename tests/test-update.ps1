@@ -23,7 +23,9 @@ try {
     Set-Content -LiteralPath $source -Encoding UTF8 -Value 'class Legacy {static void Main(){System.Threading.Thread.Sleep(90000);}}'
     & $compiler /target:winexe "/out:$exe" @compilerArgs $source
     if ($LASTEXITCODE) { throw 'Legacy build failed' }
-    Set-Content -LiteralPath $testPackage -Encoding UTF8 -Value $pkg.Replace("'ProductVersion' '1.3.0'","'ProductVersion' '1.2.0'")
+    $legacyPkg=$pkg -replace "'ProductVersion' '[0-9.]+'","'ProductVersion' '1.3.0'"
+    if ($legacyPkg -eq $pkg) {throw 'Expected a different legacy MSI version'}
+    Set-Content -LiteralPath $testPackage -Encoding UTF8 -Value $legacyPkg
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPackage -TestPackage
     if ($LASTEXITCODE) { throw 'Legacy MSI failed' }
     Copy-Item -LiteralPath $msi -Destination $oldMsi -Force

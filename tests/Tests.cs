@@ -106,23 +106,43 @@ namespace CodexQuota
             var single=Decode(@"{""rateLimitsByLimitId"":{""codex"":{""planType"":""pro"",""primary"":{""usedPercent"":4,""windowDurationMins"":10080,""resetsAt"":1797654480},""secondary"":null}},""rateLimits"":{""primary"":{""usedPercent"":25}}}");
             var pair=Decode(@"{""rateLimits"":{""primary"":{""usedPercent"":82,""windowDurationMins"":300,""resetsAt"":1797222900},""secondary"":{""usedPercent"":93,""windowDurationMins"":10080,""resetsAt"":1797654480}}}");
             Expect(single.Remaining==96 && single.Windows.Length==1 && single.Windows[0].Label=="每周","prefer codex bucket, weekly only");
-            Expect(single.Windows[0].Reset.Value.ToUniversalTime()==new DateTime(2026,12,19,4,28,0,DateTimeKind.Utc),"reset seconds to local time");
+            Expect(single.Windows[0].Reset.Value.UtcDateTime==new DateTime(2026,12,19,4,28,0,DateTimeKind.Utc),"reset seconds to local time");
             Expect(pair.Remaining==7 && pair.Windows.Length==2 && pair.Tip().Length<=63,"legacy pair, minimum and tooltip");
             var target=new DateTimeOffset(new DateTime(2026,12,19,12,28,0,DateTimeKind.Local));
             var weekly=new QuotaWindow {usedPercent=7,windowDurationMins=10080,resetsAt=target.ToUnixTimeSeconds()};
             Expect(weekly.ResetLabel=="周六 12:28","weekday and time only");
             Expect(weekly.ResetTip(target.AddDays(-5).AddHours(-6),false)=="Resets in 5d 6h · 周六 12:28","concise reset line");
-            Expect(weekly.Countdown(target.AddHours(-24))=="1d","24 hour boundary");
+            Expect(weekly.Countdown(target.AddHours(-24))=="1d 0h","24 hour boundary");
+            for (int minute=0;minute<60;minute++) {
+                var now=target.AddDays(-5).AddMinutes(-minute).AddSeconds(-59);
+                if (weekly.Countdown(now)!="5d 0h") throw new Exception("Unexpected minutes in day format: "+minute);
+            }
+            Expect(weekly.Countdown(target.AddDays(-5).AddHours(-1))=="5d 1h","whole hour after a day");
+            Expect(weekly.Countdown(target.AddHours(-24).AddSeconds(1))=="23h 59m","under a day changes to hours and minutes");
             Expect(weekly.Countdown(target.AddMinutes(-1439))=="23h 59m","sub-day countdown");
             Expect(weekly.Countdown(target.AddMinutes(-59))=="59m","minutes only");
             Expect(weekly.Countdown(target.AddSeconds(-58))=="<1m" && weekly.ResetTip(target,false)=="等待更新","last minute and expired");
             Expect(new QuotaWindow().ResetTip(target,false)=="重置时间未知","unknown reset");
             var demo=new Snapshot {Windows=new[]{weekly}};
-            Expect(demo.Tip(target.AddHours(-48)).EndsWith("Resets in 2d · 周六 12:28") && demo.Tip(target.AddHours(-36)).Contains("1d 12h"),"tooltip changes without requery");
+            Expect(demo.Tip(target.AddHours(-48)).EndsWith("Resets in 2d 0h · 周六 12:28") && demo.Tip(target.AddHours(-36)).Contains("1d 12h"),"tooltip changes without requery");
+            var screenshotTime=target.AddDays(-5).AddMinutes(-36);
+            Expect(demo.Tip(screenshotTime).EndsWith("Resets in 5d 0h · 周六 12:28"),"zero hours retained without minutes in tooltip");
+            var period=TimeSpan.FromMinutes(5);
+            Expect(demo.NextTick(screenshotTime,period)==TimeSpan.FromMinutes(1),"skip redundant countdown ticks");
+            Expect(demo.NextTick(screenshotTime,TimeSpan.FromSeconds(10))==TimeSpan.FromSeconds(10),"refresh deadline comes first");
+            Expect(demo.NextTick(target.AddDays(-5).AddSeconds(-9),period)==TimeSpan.FromMilliseconds(9001),"tick just after hour boundary");
+            Expect(demo.NextTick(target.AddMinutes(-3).AddSeconds(-4),period)==TimeSpan.FromMilliseconds(4001),"tick just after minute boundary");
+            Expect(demo.NextTick(target.AddSeconds(-2),period)==TimeSpan.FromSeconds(2),"tick at reset");
             var shortWindow=new QuotaWindow {usedPercent=0,windowDurationMins=300,resetsAt=target.AddHours(-120).ToUnixTimeSeconds()};
             var both=new Snapshot {Windows=new[]{shortWindow,weekly}};
             string tip=both.Tip(target.AddHours(-124));
             Expect(tip.Length<=63 && tip.Contains("4h ·") && tip.Contains("5d 4h"),"both countdowns fit Windows tooltip");
+            shortWindow.resetsAt=screenshotTime.AddMinutes(45).ToUnixTimeSeconds();
+            Expect(both.Tip(screenshotTime).Contains("5d 0h") && both.Tip(screenshotTime).Contains("45m"),"compact tooltip preserves zero hours");
+            shortWindow.windowDurationMins=10001;
+            shortWindow.resetsAt=screenshotTime.AddHours(23).AddMinutes(58).ToUnixTimeSeconds();
+            tip=both.Tip(screenshotTime);
+            Expect(tip.Length<=63 && tip.Contains("23h 58m") && tip.Contains("5d 0h"),"long labels keep both countdowns");
             Expect(Decode(@"{""rateLimits"":{""primary"":{""usedPercent"":null}}}").Error!=null,"unknown usage");
             Expect(Decode(@"{""rateLimitsByLimitId"":{""other"":{""primary"":{""usedPercent"":35}}}}").Error!=null,"unrelated bucket");
             Expect(new QuotaWindow{usedPercent=107}.Remaining==0 && new QuotaWindow{usedPercent=-5}.Remaining==100,"clamp");
@@ -149,7 +169,7 @@ namespace CodexQuota
             // The public preview always uses synthetic data, independent of local account usage.
             var sampleTime=DateTimeOffset.Now;
             single.Windows[0].usedPercent=24;
-            single.Windows[0].resetsAt=sampleTime.AddDays(5).AddHours(6).AddMinutes(2).ToUnixTimeSeconds();
+            single.Windows[0].resetsAt=sampleTime.AddDays(5).AddMinutes(36).ToUnixTimeSeconds();
             pair.Windows[0].usedPercent=31;
             pair.Windows[0].resetsAt=sampleTime.AddHours(2).AddMinutes(39).AddSeconds(30).ToUnixTimeSeconds();
             pair.Windows[1].usedPercent=82;
