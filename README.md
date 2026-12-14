@@ -4,7 +4,7 @@
 
 [**下载 Windows 安装包 · v1.3.1**](https://github.com/PatrickStarVv/CodexQuota/releases/download/v1.3.1/CodexQuota-Setup-v1.3.1.exe) · [最新版说明](https://github.com/PatrickStarVv/CodexQuota/releases/latest) · [反馈问题](https://github.com/PatrickStarVv/CodexQuota/issues)
 
-| PRO  | PLUS  |
+| PRO 示例 | PLUS 示例 |
 | :---: | :---: |
 | ![PRO 每周剩余 91%](https://raw.githubusercontent.com/PatrickStarVv/CodexQuota/d7630cab3213dece33f98f50f9a0348b55e584a8/preview.png) | ![PLUS 5 小时剩余 69%，每周剩余 18%](preview-plus.png) |
 
