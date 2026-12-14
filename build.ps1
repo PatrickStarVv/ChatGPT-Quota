@@ -22,8 +22,12 @@ try {
     if ($LASTEXITCODE) {throw 'Preview build failed'}
     & .\build\SetupPreview.exe
     if ($LASTEXITCODE) {throw 'Preview failed'}
-    & $compiler /target:winexe /resource:build\CodexQuota.msi,CodexQuota.msi /out:..\CodexQuota-Setup.exe @common
+    $version = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path -LiteralPath .\build\SetupPreview.exe).Path).Version.ToString(3)
+    $appVersion = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path -LiteralPath $output).Path).Version.ToString(3)
+    if ($version -ne $appVersion) { throw "Setup version $version differs from app version $appVersion" }
+    $installer = "..\CodexQuota-Setup-v$version.exe"
+    & $compiler /target:winexe /resource:build\CodexQuota.msi,CodexQuota.msi "/out:$installer" @common
     if ($LASTEXITCODE) {throw 'Setup build failed'}
-    Get-Item -LiteralPath ..\CodexQuota-Setup.exe | Select-Object FullName,Length
+    Get-Item -LiteralPath $installer | Select-Object FullName,Length
 } finally { Pop-Location }
 

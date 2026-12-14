@@ -2,7 +2,7 @@
 
 在 Windows 任务栏看 Codex 剩余额度。悬停看倒计时，单击看各周期的详情。
 
-[**下载 Windows 安装包**](https://github.com/PatrickStarVv/CodexQuota/releases/latest/download/CodexQuota-Setup.exe) · [更新记录](https://github.com/PatrickStarVv/CodexQuota/releases) · [反馈问题](https://github.com/PatrickStarVv/CodexQuota/issues)
+[**下载 Windows 安装包 · v1.3.1**](https://github.com/PatrickStarVv/CodexQuota/releases/download/v1.3.1/CodexQuota-Setup-v1.3.1.exe) · [最新版说明](https://github.com/PatrickStarVv/CodexQuota/releases/latest) · [反馈问题](https://github.com/PatrickStarVv/CodexQuota/issues)
 
 ![深色和浅色主题下的额度面板与托盘数字，使用模拟数据](preview.png)
 
@@ -10,7 +10,7 @@
 
 需要 Windows、.NET Framework 4.8 和已用 ChatGPT 账号登录的 Codex 桌面版。开发与测试环境为 Windows 11 x64。安装包未签名。
 
-1. 下载并运行 `CodexQuota-Setup.exe`。默认安装到 `D:\CodexQuota`，没有 D 盘时使用当前用户的本地应用目录。
+1. 下载并运行 `CodexQuota-Setup-v1.3.1.exe`。默认安装到 `D:\CodexQuota`，没有 D 盘时使用当前用户的本地应用目录。
 2. 如果数字藏在任务栏的折叠菜单里，把它拖到时钟旁。托盘显示剩余百分比，有多个周期时取较低值。剩余 25% 及以下变为琥珀色，10% 及以下变红。
 3. 单击数字可调整刷新间隔，默认每 5 分钟一次。重置时间按本地时区显示。右键可切换登录启动或退出。
 
@@ -28,7 +28,7 @@
 
 ## 从源码构建
 
-在 Windows 上从仓库根目录运行以下 PowerShell 命令。脚本使用系统自带的 .NET Framework 编译器、MakeCab 和 Windows Installer，运行离线测试后在根目录生成或覆盖 `CodexQuota-Setup.exe`。
+在 Windows 上从仓库根目录运行以下 PowerShell 命令。脚本使用系统自带的 .NET Framework 编译器、MakeCab 和 Windows Installer，运行离线测试后在根目录生成 `CodexQuota-Setup-v<版本号>.exe`。再次构建只会覆盖同版本的安装包。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
