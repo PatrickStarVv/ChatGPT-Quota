@@ -1,0 +1,115 @@
+param([switch]$TestPackage)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+
+function Invoke-InstallerMember($Object, [string]$Name, [object[]]$Parameters=@(), [string]$Kind='InvokeMethod') {
+    for ($j=0;$j -lt $Parameters.Length;$j++) {
+        if ($null -ne $Parameters[$j]) { $Parameters[$j]=$Parameters[$j].PSObject.BaseObject }
+    }
+    try { $Object.GetType().InvokeMember($Name,$Kind,$null,$Object,$Parameters) }
+    catch { throw "Installer member $Name ($Parameters): $_" }
+}
+function Invoke-InstallerSql([string]$Sql, $Record=$null) {
+    $view=Invoke-InstallerMember $database 'OpenView' @($Sql)
+    try {
+        if ($null -eq $Record) { Invoke-InstallerMember $view 'Execute' }
+        else { Invoke-InstallerMember $view 'Execute' @($Record) }
+    } catch { throw "SQL error $Sql $_" }
+    finally { Invoke-InstallerMember $view 'Close' }
+}
+function Add-InstallerRow([string]$Table,[string]$Columns,[object[]]$Values) {
+    $record=Invoke-InstallerMember $installer 'CreateRecord' @($Values.Length)
+    $i=0
+    foreach($value in $Values) {
+        $i++
+        if ($null -eq $value) {continue}
+        if ($value -is [System.IO.FileInfo]) {
+            Invoke-InstallerMember $record 'SetStream' @($i,$value.FullName)
+        } elseif ($value -is [int]) {
+            Invoke-InstallerMember $record 'IntegerData' @($i,$value) 'SetProperty'
+        } else {
+            Invoke-InstallerMember $record 'StringData' @($i,[string]$value) 'SetProperty'
+        }
+    }
+    $params=('?,'*$Values.Length).TrimEnd(',')
+    $fields=''+[char]96+$Columns.Replace(',',([string][char]96+','+[char]96))+[char]96
+    Invoke-InstallerSql ('INSERT INTO '+[char]96+$Table+[char]96+' ('+$fields+') VALUES ('+$params+')') $record
+}
+function Add-InstallerProperty([string]$Name,[string]$Value) {
+    Add-InstallerRow 'Property' 'Property,Value' @($Name,$Value)
+}
+Push-Location -LiteralPath $PSScriptRoot
+try {
+    $build=Join-Path $PSScriptRoot 'build'
+    $exe=Get-Item -LiteralPath (Join-Path $build 'CodexQuota.exe')
+    $msi=Join-Path $build 'CodexQuota.msi'
+    $product='{15657FE8-F8CB-4C4E-B55B-C8B6A622D1CF}'
+    $component='{CE0DD975-BFCE-4889-BDC6-97E959EB290F}'
+    $startup='{32BD4994-54D1-4D5D-83CA-75063D464207}'
+    $name='CodexQuota'
+    $runName='CodexQuotaTray'
+    if ($TestPackage) {
+        $msi=Join-Path $build 'TestOnly.msi'
+        $product='{62F901B6-71BC-48B3-A7B8-BEC3A94732F3}'
+        $component='{209F7A2A-9972-46C7-9638-5FFB973ACC70}'
+        $startup='{4CCBD0B0-44F2-430E-8390-35585CC64601}'
+        $name='CodexQuotaPackageTest'
+        $runName='CodexQuotaTrayPackageTest'
+    }
+    $cab=Join-Path $build 'payload.cab'
+    & "$env:windir\System32\makecab.exe" /D CompressionType=MSZIP $exe.FullName $cab | Out-Null
+    if ($LASTEXITCODE) {throw 'Could not build the cabinet'}
+    $installer=New-Object -ComObject WindowsInstaller.Installer
+    $database=Invoke-InstallerMember $installer 'OpenDatabase' @($msi,3)
+    $summary=Invoke-InstallerMember $database 'SummaryInformation' @(16) 'GetProperty'
+    $properties=@{1=1252;2='Installation Database';3=$name;4='CodexQuota';7='Intel;1033';9=([guid]::NewGuid().ToString('B').ToUpperInvariant());14=300;15=10;18='CodexQuota Builder';19=2}
+    foreach ($id in $properties.Keys) { Invoke-InstallerMember $summary 'Property' @($id,$properties[$id]) 'SetProperty' }
+    Invoke-InstallerMember $summary 'Persist'
+    $tables=@'
+CREATE TABLE ~Property~ (~Property~ CHAR(72) NOT NULL, ~Value~ CHAR(0) NOT NULL LOCALIZABLE PRIMARY KEY ~Property~)
+CREATE TABLE ~Directory~ (~Directory~ CHAR(72) NOT NULL, ~Directory_Parent~ CHAR(72), ~DefaultDir~ CHAR(255) NOT NULL LOCALIZABLE PRIMARY KEY ~Directory~)
+CREATE TABLE ~Feature~ (~Feature~ CHAR(38) NOT NULL, ~Feature_Parent~ CHAR(38), ~Title~ CHAR(64) LOCALIZABLE, ~Description~ CHAR(255) LOCALIZABLE, ~Display~ SHORT, ~Level~ SHORT NOT NULL, ~Directory_~ CHAR(72), ~Attributes~ SHORT NOT NULL PRIMARY KEY ~Feature~)
+CREATE TABLE ~Component~ (~Component~ CHAR(72) NOT NULL, ~ComponentId~ CHAR(38), ~Directory_~ CHAR(72) NOT NULL, ~Attributes~ SHORT NOT NULL, ~Condition~ CHAR(255), ~KeyPath~ CHAR(72) PRIMARY KEY ~Component~)
+CREATE TABLE ~FeatureComponents~ (~Feature_~ CHAR(38) NOT NULL, ~Component_~ CHAR(72) NOT NULL PRIMARY KEY ~Feature_~, ~Component_~)
+CREATE TABLE ~File~ (~File~ CHAR(72) NOT NULL, ~Component_~ CHAR(72) NOT NULL, ~FileName~ CHAR(255) NOT NULL LOCALIZABLE, ~FileSize~ LONG NOT NULL, ~Version~ CHAR(72), ~Language~ CHAR(20), ~Attributes~ SHORT, ~Sequence~ SHORT NOT NULL PRIMARY KEY ~File~)
+CREATE TABLE ~Media~ (~DiskId~ SHORT NOT NULL, ~LastSequence~ SHORT NOT NULL, ~DiskPrompt~ CHAR(64) LOCALIZABLE, ~Cabinet~ CHAR(255), ~VolumeLabel~ CHAR(32), ~Source~ CHAR(72) PRIMARY KEY ~DiskId~)
+CREATE TABLE ~Registry~ (~Registry~ CHAR(72) NOT NULL, ~Root~ SHORT NOT NULL, ~Key~ CHAR(255) NOT NULL LOCALIZABLE, ~Name~ CHAR(255) LOCALIZABLE, ~Value~ CHAR(0) LOCALIZABLE, ~Component_~ CHAR(72) NOT NULL PRIMARY KEY ~Registry~)
+CREATE TABLE ~InstallExecuteSequence~ (~Action~ CHAR(72) NOT NULL, ~Condition~ CHAR(255), ~Sequence~ SHORT PRIMARY KEY ~Action~)
+CREATE TABLE ~Icon~ (~Name~ CHAR(72) NOT NULL, ~Data~ OBJECT NOT NULL PRIMARY KEY ~Name~)
+'@
+    foreach ($sql in $tables.Split([char]10)) { Invoke-InstallerSql ($sql.Trim().Replace([char]126,[char]96)) }
+    Add-InstallerProperty 'ProductCode' $product
+    Add-InstallerProperty 'ProductName' $name
+    Add-InstallerProperty 'ProductLanguage' '1033'
+    Add-InstallerProperty 'Manufacturer' 'CodexQuota'
+    Add-InstallerProperty 'ProductVersion' '1.3.0'
+    Add-InstallerProperty 'ARPNOMODIFY' '1'
+    Add-InstallerProperty 'ARPNOREPAIR' '1'
+    Add-InstallerProperty 'ARPPRODUCTICON' 'Quota.ico'
+    Add-InstallerProperty 'INSTALLLEVEL' '1'
+    Add-InstallerProperty 'SecureCustomProperties' 'INSTALLDIR;AUTOSTART'
+    Add-InstallerRow 'Directory' 'Directory,DefaultDir' @('TARGETDIR','SourceDir')
+    Add-InstallerRow 'Directory' 'Directory,Directory_Parent,DefaultDir' @('LocalAppDataFolder','TARGETDIR','.')
+    Add-InstallerRow 'Directory' 'Directory,Directory_Parent,DefaultDir' @('INSTALLDIR','LocalAppDataFolder','CODEXQ~1|CodexQuota')
+    Add-InstallerRow 'Feature' 'Feature,Title,Display,Level,Attributes' @('Main',$name,1,1,0)
+    Add-InstallerRow 'Component' 'Component,ComponentId,Directory_,Attributes,KeyPath' @('App',$component,'INSTALLDIR',0,'CodexQuota.exe')
+    Add-InstallerRow 'Component' 'Component,ComponentId,Directory_,Attributes,Condition,KeyPath' @('Startup',$startup,'INSTALLDIR',4,'AUTOSTART = "1"','StartEntry')
+    foreach ($part in 'App','Startup') { Add-InstallerRow 'FeatureComponents' 'Feature_,Component_' @('Main',$part) }
+    Add-InstallerRow 'File' 'File,Component_,FileName,FileSize,Attributes,Sequence' @('CodexQuota.exe','App','CODEXQ~1.EXE|CodexQuota.exe',[int]$exe.Length,16384,1)
+    Add-InstallerRow 'Media' 'DiskId,LastSequence,Cabinet' @(1,1,'#payload.cab')
+    $key='Software\Microsoft\Windows\CurrentVersion\Run'
+    if ($TestPackage) { $key='Software\CodexQuotaPackageTest' }
+    Add-InstallerRow 'Registry' 'Registry,Root,Key,Name,Value,Component_' @('StartEntry',1,$key,$runName,'"[#CodexQuota.exe]"','Startup')
+    Add-InstallerRow '_Streams' 'Name,Data' @('payload.cab',(Get-Item -LiteralPath $cab))
+    Add-InstallerRow 'Icon' 'Name,Data' @('Quota.ico',(Get-Item -LiteralPath (Join-Path $build 'program.ico')))
+    $actions=@('CostInitialize','FileCost','CostFinalize','InstallValidate','InstallInitialize','ProcessComponents','UnpublishFeatures','RemoveRegistryValues','RemoveFiles','RemoveFolders','InstallFiles','WriteRegistryValues','RegisterUser','RegisterProduct','PublishFeatures','PublishProduct','InstallFinalize')
+    $index=0
+    foreach($action in $actions) {
+        $index+=100
+        Add-InstallerRow 'InstallExecuteSequence' 'Action,Sequence' @($action,$index)
+    }
+    Invoke-InstallerMember $database 'Commit'
+    [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($summary)
+    [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
+    Get-Item -LiteralPath $msi | Select-Object FullName,Length
+} finally { Pop-Location }
