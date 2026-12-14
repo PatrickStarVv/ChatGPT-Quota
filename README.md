@@ -4,7 +4,7 @@
 
 [**下载 Windows 安装包 · v1.3.1**](https://github.com/PatrickStarVv/CodexQuota/releases/download/v1.3.1/CodexQuota-Setup-v1.3.1.exe) · [最新版说明](https://github.com/PatrickStarVv/CodexQuota/releases/latest) · [反馈问题](https://github.com/PatrickStarVv/CodexQuota/issues)
 
-![深色和浅色主题下的额度面板与托盘数字，使用模拟数据](preview.png)
+![CodexQuota 深色面板，显示每周剩余 91%，距离重置还有 4 天 23 小时](preview.png)
 
 ## 使用
 
