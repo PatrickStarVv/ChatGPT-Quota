@@ -1,7 +1,9 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 namespace CodexQuota
@@ -16,6 +18,43 @@ namespace CodexQuota
         static Snapshot Decode(string input)
         {
             return Snapshot.Parse(new JavaScriptSerializer().Deserialize<Response>(input));
+        }
+
+        static void CheckCancellation()
+        {
+            Expect(Query.Read(new CancellationToken(true)).Error=="查询已取消","cancel before client startup");
+            var start=new ProcessStartInfo(Application.ExecutablePath,"--stall") {
+                UseShellExecute=false, CreateNoWindow=true,
+                RedirectStandardInput=true, RedirectStandardOutput=true, RedirectStandardError=true
+            };
+            using (var stop=new CancellationTokenSource())
+            using (var child=Process.Start(start)) {
+                var clock=Stopwatch.StartNew();
+                stop.CancelAfter(250);
+                bool canceled=false;
+                try { Query.ReadClient(child,stop.Token); }
+                catch (OperationCanceledException) { canceled=true; }
+                Expect(canceled && child.HasExited && clock.ElapsedMilliseconds<3000,
+                       "cancel blocked read and reap child");
+            }
+        }
+
+        static void CheckUpdates()
+        {
+            var latest=new Version(1,10,0);
+            Expect(Updates.ParseTag("v1.10.0")==latest && Updates.ParseTag("1.9.9")==new Version(1,9,9)
+                   && latest>Updates.ParseTag("1.9.9"),"numeric version ordering with and without v");
+            Expect(Updates.ParseTag(null)==null && Updates.ParseTag("1.2")==null &&
+                   Updates.ParseTag("v1.2.3.4")==null && Updates.ParseTag("v1.2.3-rc1")==null,"reject invalid version tags");
+            const string release=@"{""tag_name"":""v1.10.0"",""draft"":false,""prerelease"":false}";
+            Expect(Updates.ParseRelease(release)==latest,"stable GitHub release");
+            Expect(Updates.ParseRelease(release.Replace("false,","true,"))==null &&
+                   Updates.ParseRelease(release.Replace("false}","true}"))==null,"ignore drafts and prereleases");
+            Expect(Updates.ParseRelease("{}")==null && Updates.ParseRelease(@"{""tag_name"":""v1.10.0""}")==null &&
+                   Updates.ParseRelease(release.Replace("v1.10.0","invalid"))==null,"reject incomplete or invalid releases");
+            const long last=1700000000;
+            Expect(Updates.Due(0,42) && Updates.Due(last,last-1) && !Updates.Due(last,last+86399)
+                   && Updates.Due(last,last+86400),"first check, clock rollback and 24-hour boundary");
         }
 
         static void MakeIcon(string file)
@@ -87,6 +126,8 @@ namespace CodexQuota
         }
         static int Run(string[] args)
         {
+            // The offline test child ignores EOF to exercise forced cleanup.
+            if (args.Length==1 && args[0]=="--stall") { Thread.Sleep(10000); return 0; }
             if (args.Length>0 && args[0]=="--live") {
                 var live=Query.Read();
                 Console.WriteLine(live.Tip());
@@ -103,6 +144,8 @@ namespace CodexQuota
                 return live.Error==null ? 0 : 1;
             }
             Application.EnableVisualStyles();
+            CheckCancellation();
+            CheckUpdates();
             var single=Decode(@"{""rateLimitsByLimitId"":{""codex"":{""planType"":""pro"",""primary"":{""usedPercent"":4,""windowDurationMins"":10080,""resetsAt"":1797654480},""secondary"":null}},""rateLimits"":{""primary"":{""usedPercent"":25}}}");
             var pair=Decode(@"{""rateLimits"":{""primary"":{""usedPercent"":82,""windowDurationMins"":300,""resetsAt"":1797222900},""secondary"":{""usedPercent"":93,""windowDurationMins"":10080,""resetsAt"":1797654480}}}");
             Expect(single.Remaining==96 && single.Windows.Length==1 && single.Windows[0].Label=="每周","prefer codex bucket, weekly only");
@@ -162,6 +205,25 @@ namespace CodexQuota
                     }
                     panel.ClickAt(new Point((int)(250*dpi),(int)(184*dpi)));
                     Expect(clicked==1,"all intervals and manual refresh at "+dpi);
+                    int updates=0;
+                    panel.UpdateClicked+=delegate { updates++; };
+                    foreach (var snap in new[]{single,pair,new Snapshot{Error="offline"}}) {
+                        panel.Configure(snap,false,true,dpi);
+                        int height=panel.Height;
+                        panel.UpdateVersion="1.10.0";
+                        panel.Configure(snap,false,snap!=pair,dpi);
+                        int before=updates;
+                        var link=new Point((int)(146*dpi),panel.Height-(int)(80*dpi));
+                        panel.ClickAt(link);
+                        panel.ClickAt(new Point(link.X,panel.Height-(int)(26*dpi)));
+                        panel.ClickAt(link); // The open interval menu covers the link.
+                        if (updates!=before+1 || panel.Height!=height+40*dpi) throw new Exception("update link or menu overlap");
+                        panel.UpdateVersion=null;
+                        panel.Configure(snap,false,true,dpi);
+                        panel.ClickAt(new Point((int)(60*dpi),link.Y));
+                        if (panel.Height!=height || updates!=before+1 || clicked!=1) throw new Exception("hidden update link");
+                    }
+                    Expect(updates==3,"update banner on weekly, dual and error panels at "+dpi);
                 }
             }
             Console.WriteLine("Tray size: "+SystemInformation.SmallIconSize);
