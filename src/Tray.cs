@@ -5,7 +5,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.4.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.2.0")]
 [assembly: System.Reflection.AssemblyTitle("CodexQuota")]
 
 namespace CodexQuota
@@ -284,7 +284,7 @@ namespace CodexQuota
 
         void UpdateCountdown()
         {
-            string tip=data==null ? "Codex · 正在查询剩余额度…" : data.Tip();
+            string tip=data==null ? "Codex · 查询中…" : data.Tip();
             if (tip==tray.Text) return;
             tray.Text=tip;
             if (card.Visible) {

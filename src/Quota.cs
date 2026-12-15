@@ -24,12 +24,11 @@ namespace CodexQuota
         {
             get {
                 int m = windowDurationMins ?? 0;
-                if (m == 10080) return "每周";
-                if (m == 1440) return "每日";
-                if (m <= 0) return "当前周期";
-                if (m % 1440 == 0) return (m / 1440) + " 天";
-                if (m % 60 == 0) return (m / 60) + " 小时";
-                return m + " 分钟";
+                if (m == 10080) return "周额度";
+                if (m <= 0) return "本期额度";
+                if (m % 1440 == 0) return (m / 1440) + "天";
+                if (m % 60 == 0) return (m / 60) + "小时";
+                return m + "分钟";
             }
         }
 
@@ -153,15 +152,15 @@ namespace CodexQuota
             if (Error != null) return "Codex · " + Error;
             if (Windows.Length==1) {
                 var one=Windows[0];
-                string full="Codex · "+one.Label+"剩余 "+one.Remaining+"%\n"+one.ResetTip(now,false);
+                string full="Codex · "+one.Label+" "+one.Remaining+"%\n"+one.ResetTip(now,false);
                 if (full.Length<=63) return full;
             }
-            string tip = "Codex 剩余";
+            string tip = "Codex";
             foreach (var w in Windows)
                 tip += "\n" + w.Label + " " + w.Remaining + "% " + w.ResetTip(now,true);
             if (tip.Length<=63) return tip;
             // Keep both countdowns even when the two local reset times would exceed NotifyIcon.Text.
-            tip="Codex 剩余";
+            tip="Codex";
             foreach (var w in Windows) {
                 string duration=w.Countdown(now);
                 tip+="\n"+w.Label+" "+w.Remaining+"% "+(duration.Length>0 ? duration : w.ResetStatus);
@@ -187,7 +186,7 @@ namespace CodexQuota
             stop.ThrowIfCancellationRequested();
             var json = new JavaScriptSerializer();
             p.StandardInput.AutoFlush = true;
-            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""Codex Quota"",""version"":""1.4.1""}}}");
+            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""Codex Quota"",""version"":""1.4.2""}}}");
             var clock = Stopwatch.StartNew();
             for (;;) {
                 int timeout = 25000 - (int)clock.ElapsedMilliseconds;

@@ -152,7 +152,7 @@ namespace CodexQuota
             DoubleBuffered = true;
             ShowInTaskbar = false;
             TopMost = true;
-            Text = "Codex 剩余额度";
+            Text = "Codex 额度";
             KeyPreview = true;
             using (var g = CreateGraphics()) scale = g.DpiX / 96f;
             Deactivate += delegate { Hide(); };
@@ -317,7 +317,7 @@ namespace CodexQuota
                 foreach (var w in data.Windows) {
                     int n=w.Remaining;
                     Color bar=n>25 ? accent : dark ? Art.Level(n) : n>10 ? Color.FromArgb(205,126,0) : Color.FromArgb(207,62,51);
-                    Write(g,w.Label+"剩余",fg,14,18,y+4,180,35,true);
+                    Write(g,w.Label,fg,14,18,y+4,180,35,true);
                     Write(g,n+"%",fg,28,194,y-2,105,44,true,true,true);
                     Art.Box(g,line,20,y+47,276,8,4);
                     if (n>0) Art.Box(g,bar,20,y+47,2.76f*n,8,4);
