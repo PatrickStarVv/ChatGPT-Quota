@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath (Join-Path $PSScriptRoot 'src')
 try {
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $common = @('/nologo','/optimize+','/codepage:65001','/win32manifest:app.manifest','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','Quota.cs','Display.cs')
+    $common = @('/nologo','/optimize+','/codepage:65001','/win32manifest:app.manifest','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','Quota.cs','Display.cs','Updates.cs')
     [void][System.IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot 'src\build'))
     & $compiler /target:exe /out:build\Tests.exe @common ..\tests\Tests.cs
     if ($LASTEXITCODE) { throw 'Test build failed' }

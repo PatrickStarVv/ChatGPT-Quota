@@ -2,7 +2,7 @@
 
 在 Windows 任务栏看 Codex 剩余额度。悬停看倒计时，单击看各周期的详情。
 
-[**下载 Windows 安装包 · v1.3.1**](https://github.com/PatrickStarVv/CodexQuota/releases/download/v1.3.1/CodexQuota-Setup-v1.3.1.exe) · [最新版说明](https://github.com/PatrickStarVv/CodexQuota/releases/latest) · [反馈问题](https://github.com/PatrickStarVv/CodexQuota/issues)
+[**下载 Windows 安装包 · v1.4.0**](https://github.com/PatrickStarVv/CodexQuota/releases/download/v1.4.0/CodexQuota-Setup-v1.4.0.exe) · [最新版说明](https://github.com/PatrickStarVv/CodexQuota/releases/latest) · [反馈问题](https://github.com/PatrickStarVv/CodexQuota/issues)
 
 | PRO 示例 | PLUS 示例 |
 | :---: | :---: |
@@ -12,11 +12,13 @@
 
 需要 Windows、.NET Framework 4.8 和已用 ChatGPT 账号登录的 Codex 桌面版。开发与测试环境为 Windows 11 x64。安装包未签名。
 
-1. 下载并运行 `CodexQuota-Setup-v1.3.1.exe`。默认安装到 `D:\CodexQuota`，没有 D 盘时使用当前用户的本地应用目录。
+1. 下载并运行 `CodexQuota-Setup-v1.4.0.exe`。默认安装到 `D:\CodexQuota`，没有 D 盘时使用当前用户的本地应用目录。
 2. 如果数字藏在任务栏的折叠菜单里，把它拖到时钟旁。托盘显示剩余百分比，有多个周期时取较低值。剩余 25% 及以下变为琥珀色，10% 及以下变红。
 3. 单击数字可调整刷新间隔，默认每 5 分钟一次。重置时间按本地时区显示。右键可切换登录启动或退出。
 
 ## 更新和卸载
+
+小组件每 24 小时自动检查一次 GitHub 正式版。有新版时，单击详情面板中的「发现新版本」前往发布页。也可以右键托盘图标选择「检查更新」。下载与安装由你决定。
 
 双击新版安装包，选择「更新安装」即可。也可选「卸载并更新」，先卸载旧版再安装到原目录。覆盖安装遇到 Windows Installer 错误 1603 时，安装器会尝试后一种方式。
 
@@ -24,7 +26,7 @@
 
 ## 数据与隐私
 
-这是独立社区项目，与 OpenAI 无隶属关系。小组件通过本机 Codex 的 `account/rateLimits/read` 接口查询额度。Codex 使用已有登录状态联网，查询结束后关闭临时进程。小组件不直接读取登录令牌或聊天记录，不调用模型。刷新间隔保存在当前用户的注册表中。
+这是独立社区项目，与 OpenAI 无隶属关系。小组件通过本机 Codex 的 `account/rateLimits/read` 接口查询额度。Codex 使用已有登录状态联网，查询结束后关闭临时进程。小组件不直接读取登录令牌或聊天记录，不调用模型。检查更新时仅向 GitHub 请求公开版本信息，不发送账号或额度数据。刷新间隔、上次检查时间和可用版本号保存在当前用户的注册表中。
 
 若一直显示灰色横线，单击查看提示，并检查网络、Codex 登录状态和桌面版安装。反馈问题时请隐去账号信息和凭据。
 
