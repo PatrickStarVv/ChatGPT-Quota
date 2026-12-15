@@ -125,6 +125,7 @@ namespace CodexQuota
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int key, ref int value, int size);
         const int Wide = 316;
         const int Row = 102;
+        const int UpdateHeight = 40;
         int tall;
         float scale;
         bool dark, choosing;
@@ -133,6 +134,10 @@ namespace CodexQuota
         public static readonly int[] Choices = { 1, 2, 5, 10, 15, 30 };
         public int Minutes { get; private set; }
         public event Action<int> IntervalChanged;
+        internal string UpdateVersion { get; set; }
+        internal event Action UpdateClicked;
+        bool HasUpdate { get { return !String.IsNullOrEmpty(UpdateVersion); } }
+        int UpdateTop { get { return tall-52-UpdateHeight; } }
         Snapshot data;
         bool busy;
         readonly Action refresh;
@@ -166,11 +171,15 @@ namespace CodexQuota
                 if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Down) OpenChoices();
                 if (e.KeyCode == Keys.Escape) Hide();
                 if (e.KeyCode == Keys.F5 || e.KeyCode == Keys.Enter) refresh();
+                if (e.KeyCode == Keys.U && HasUpdate && UpdateClicked!=null) {
+                    e.SuppressKeyPress=true;
+                    UpdateClicked();
+                }
             };
             MouseMove += delegate(object s, MouseEventArgs e) {
                 int item = ItemAt(e.Location);
                 if (item >= 0 && item != selected) { selected = item; Invalidate(); }
-                SetHover(item >= 0 ? 3 : ButtonAt(e.Location));
+                SetHover(choosing ? (item>=0 ? 3 : 0) : ButtonAt(e.Location));
             };
             MouseLeave += delegate { SetHover(0); };
             MouseClick += delegate(object s, MouseEventArgs e) {
@@ -198,6 +207,8 @@ namespace CodexQuota
         }
         int ButtonAt(Point p)
         {
+            if (HasUpdate && p.X>=20*scale && p.X<296*scale &&
+                p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale) return 4;
             if (p.Y < (tall-42)*scale || p.Y >= (tall-10)*scale) return 0;
             if (p.X >= 98*scale && p.X < 198*scale) return 1;
             return !busy && p.X >= 205*scale && p.X < 297*scale ? 2 : 0;
@@ -208,11 +219,13 @@ namespace CodexQuota
             int button=ButtonAt(p);
             if (button==1) OpenChoices();
             if (button==2) refresh();
+            if (button==4 && UpdateClicked!=null) UpdateClicked();
         }
         void OpenChoices()
         {
             selected=Array.IndexOf(Choices,Minutes);
             choosing=true;
+            SetHover(0);
             Invalidate();
         }
         void CloseChoices()
@@ -255,8 +268,10 @@ namespace CodexQuota
             dark = night;
             scale = dpi;
             tall = 56 + Math.Max(1, data == null ? 0 : data.Windows.Length)*Row + 52;
+            if (HasUpdate) tall+=UpdateHeight;
             ClientSize = new Size((int)Math.Round(Wide*scale),(int)Math.Round(tall*scale));
             AccessibleName = data == null ? "正在查询 Codex 额度" : data.Tip();
+            AccessibleDescription = HasUpdate ? "发现新版本 v"+UpdateVersion+"，按 U 打开 GitHub 发布页" : null;
             SetHover(0);
             Invalidate();
         }
@@ -318,6 +333,17 @@ namespace CodexQuota
                 }
             }
             int top=tall-52;
+            if (HasUpdate) {
+                int y=UpdateTop;
+                Color link=dark ? accent : Color.FromArgb(0,105,78);
+                Art.Box(g,Color.FromArgb(hover==4 ? 42 : 23,accent),20,y,276,30,8);
+                Write(g,"发现新版本 v"+UpdateVersion,link,12,29,y,185,30,true);
+                Write(g,"GitHub",link,12,216,y,49,30,false,true,true);
+                using (var pen=new Pen(link,1.5f)) {
+                    g.DrawLine(pen,273,y+19,281,y+11);
+                    g.DrawLines(pen,new [] {new Point(274,y+11),new Point(281,y+11),new Point(281,y+18)});
+                }
+            }
             using (var pen=new Pen(line,1)) {
                 g.DrawLine(pen,20,top,296,top);
                 g.DrawRectangle(pen,0,0,Wide-1,tall-1);

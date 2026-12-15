@@ -1,0 +1,69 @@
+using System;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace CodexQuota
+{
+    internal static class Updates
+    {
+        const string Api = "https://api.github.com/repos/PatrickStarVv/CodexQuota/releases/latest";
+        internal const string Page = "https://github.com/PatrickStarVv/CodexQuota/releases/latest";
+        internal static readonly Version Current = typeof(Updates).Assembly.GetName().Version;
+
+        internal static bool Due(long last, long now)
+        {
+            return last<=0 || now<last || now-last>=86400;
+        }
+
+        internal static Version ParseTag(string tag)
+        {
+            if (String.IsNullOrEmpty(tag) || tag.Length>32) return null;
+            if (tag[0]=='v' || tag[0]=='V') tag=tag.Substring(1);
+            Version v;
+            return Version.TryParse(tag,out v) && v.Build>=0 && v.Revision<0 && v.ToString()==tag ? v : null;
+        }
+
+        sealed class Release
+        {
+            public string tag_name { get; set; }
+            public bool? draft { get; set; }
+            public bool? prerelease { get; set; }
+        }
+
+        internal static Version ParseRelease(string json)
+        {
+            var release=new JavaScriptSerializer().Deserialize<Release>(json);
+            return release!=null && release.draft==false && release.prerelease==false
+                ? ParseTag(release.tag_name) : null;
+        }
+
+        internal static Version Fetch()
+        {
+            try {
+                // The framework compiler targets the legacy CLR networking defaults.
+                ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+                var request=(HttpWebRequest)WebRequest.Create(Api);
+                request.UserAgent="CodexQuota";
+                request.Accept="application/vnd.github+json";
+                request.Timeout=request.ReadWriteTimeout=8000;
+                request.AllowAutoRedirect=false;
+                request.KeepAlive=false;
+                using (var response=(HttpWebResponse)request.GetResponse()) {
+                    if (response.StatusCode!=HttpStatusCode.OK) return null;
+                    using (var reader=new StreamReader(response.GetResponseStream(),Encoding.UTF8)) {
+                        var text=new char[32768];
+                        int count=reader.ReadBlock(text,0,text.Length);
+                        return count==text.Length ? null : ParseRelease(new string(text,0,count));
+                    }
+                }
+            } catch (WebException e) {
+                if (e.Response!=null) e.Response.Close();
+                return null;
+            } catch (Exception) {
+                return null;
+            }
+        }
+    }
+}

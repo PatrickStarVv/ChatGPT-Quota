@@ -5,7 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
-using System.Threading.Tasks;
+using System.Threading;
 
 namespace CodexQuota
 {
@@ -182,16 +182,18 @@ namespace CodexQuota
                 .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
         }
 
-        static Snapshot Exchange(Process p)
+        static Snapshot Exchange(Process p, CancellationToken stop)
         {
+            stop.ThrowIfCancellationRequested();
             var json = new JavaScriptSerializer();
             p.StandardInput.AutoFlush = true;
-            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""Codex Quota"",""version"":""1.3.1""}}}");
+            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""Codex Quota"",""version"":""1.4.0""}}}");
             var clock = Stopwatch.StartNew();
             for (;;) {
                 int timeout = 25000 - (int)clock.ElapsedMilliseconds;
                 var line = p.StandardOutput.ReadLineAsync();
-                if (timeout <= 0 || !line.Wait(timeout)) return new Snapshot { Error = "查询超时，请检查网络" };
+                if (timeout <= 0 || !line.Wait(timeout,stop)) return new Snapshot { Error = "查询超时，请检查网络" };
+                stop.ThrowIfCancellationRequested();
                 if (line.Result == null) return new Snapshot { Error = "Codex 查询进程已断开" };
                 var message = json.Deserialize<Dictionary<string, object>>(line.Result);
                 if (message == null || !message.ContainsKey("id") || message.ContainsKey("method")) continue;
@@ -205,9 +207,33 @@ namespace CodexQuota
             }
         }
 
-        public static Snapshot Read()
+        static void CloseClient(Process p, CancellationToken stop)
+        {
+            try { p.StandardInput.Close(); } catch (IOException) {}
+            // EOF normally ends the child immediately. Keep the 1.5 s grace period
+            // interruptible even when the user exits just after a successful reply.
+            const int slice=150;
+            for (int elapsed=0; elapsed<1500; elapsed+=slice) {
+                if (p.WaitForExit(slice)) return;
+                if (stop.IsCancellationRequested) break;
+            }
+            try { p.Kill(); p.WaitForExit(500); } catch (InvalidOperationException) {}
+        }
+
+        internal static Snapshot ReadClient(Process p, CancellationToken stop)
         {
             try {
+                p.BeginErrorReadLine();
+                return Exchange(p,stop);
+            } finally {
+                CloseClient(p,stop);
+            }
+        }
+
+        public static Snapshot Read(CancellationToken stop=default(CancellationToken))
+        {
+            try {
+                stop.ThrowIfCancellationRequested();
                 string exe = FindClient();
                 if (exe == null) return new Snapshot { Error = "未找到本机 Codex 桌面客户端" };
                 var start = new ProcessStartInfo(exe, "app-server --stdio") {
@@ -216,17 +242,10 @@ namespace CodexQuota
                     RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                     StandardOutputEncoding = Encoding.UTF8
                 };
-                using (var p = Process.Start(start)) {
-                    try {
-                        p.BeginErrorReadLine();
-                        return Exchange(p);
-                    } finally {
-                        try { p.StandardInput.Close(); } catch (IOException) {}
-                        if (!p.WaitForExit(1500)) {
-                            try { p.Kill(); } catch (InvalidOperationException) {}
-                        }
-                    }
-                }
+                stop.ThrowIfCancellationRequested();
+                using (var p = Process.Start(start)) return ReadClient(p,stop);
+            } catch (OperationCanceledException) {
+                return new Snapshot { Error = "查询已取消" };
             } catch (Exception) {
                 return new Snapshot { Error = "无法读取额度，请稍后重试" };
             }

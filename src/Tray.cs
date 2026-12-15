@@ -1,10 +1,11 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
 [assembly: System.Reflection.AssemblyTitle("CodexQuota")]
 
 namespace CodexQuota
@@ -39,6 +40,9 @@ namespace CodexQuota
         readonly Card card;
         readonly ToolStripMenuItem reload;
         readonly ToolStripMenuItem startup;
+        readonly ToolStripMenuItem checkUpdates;
+        long lastUpdateCheck;
+        bool checkingUpdates;
         Snapshot data;
         Point anchor;
         bool busy, closed;
@@ -49,6 +53,7 @@ namespace CodexQuota
         Icon current;
         readonly EventWaitHandle stopSignal;
         readonly RegisteredWaitHandle stopRegistration;
+        readonly CancellationTokenSource shutdown = new CancellationTokenSource();
         bool exiting;
 
         public Tray()
@@ -56,6 +61,12 @@ namespace CodexQuota
             int interval=5;
             try { interval=(int)Registry.GetValue(SettingsKey,"RefreshMinutes",5); } catch (Exception) {}
             card=new Card(Refresh,interval);
+            card.UpdateClicked+=OpenReleases;
+            try {
+                lastUpdateCheck=(long)Registry.GetValue(SettingsKey,"LastUpdateCheck",0L);
+                var cached=Updates.ParseTag(Registry.GetValue(SettingsKey,"LatestVersion",null) as string);
+                if (cached!=null && cached>Updates.Current) card.UpdateVersion=cached.ToString();
+            } catch (Exception) {}
             int pid;
             using(var self=System.Diagnostics.Process.GetCurrentProcess()) pid=self.Id;
             stopSignal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\CodexQuota.Exit."+pid);
@@ -73,8 +84,10 @@ namespace CodexQuota
             menu.ShowImageMargin = false;
             menu.ShowCheckMargin = true;
             reload = new ToolStripMenuItem("立即刷新",null,delegate { Refresh(); });
+            checkUpdates = new ToolStripMenuItem("检查更新",null,delegate { CheckForUpdates(true); });
             startup = new ToolStripMenuItem("登录 Windows 时启动",null,ToggleStartup);
             menu.Items.Add(reload);
+            menu.Items.Add(checkUpdates);
             menu.Items.Add(startup);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出 Codex 额度",null,delegate { RequestExit(); });
@@ -123,15 +136,70 @@ namespace CodexQuota
             timer.Stop();
             tray.Visible=false;
             card.Hide();
-            // A pending query closes its own app-server process before we exit.
-            if (!busy) ExitThread();
+            // The query worker owns the child and finishes cleanup before ExitThread.
+            if (busy) shutdown.Cancel();
+            else ExitThread();
         }
 
         TimeSpan Period { get { return TimeSpan.FromMinutes(card.Minutes); } }
 
+        void OpenReleases()
+        {
+            try {
+                using (Process.Start(new ProcessStartInfo(Updates.Page) { UseShellExecute=true })) {}
+            } catch (Exception) {
+                MessageBox.Show("请在浏览器中打开\n"+Updates.Page,"CodexQuota");
+            }
+        }
+
+        void CheckForUpdates(bool manual)
+        {
+            if (checkingUpdates || closed || exiting) return;
+            long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (!manual && !Updates.Due(lastUpdateCheck,now)) return;
+            checkingUpdates=true;
+            checkUpdates.Enabled=false;
+            checkUpdates.Text="正在检查更新…";
+            // Record the attempt even when offline so quota refreshes never cause rapid retries.
+            lastUpdateCheck=now;
+            try { Registry.SetValue(SettingsKey,"LastUpdateCheck",now,RegistryValueKind.QWord); }
+            catch (Exception) {}
+            ThreadPool.QueueUserWorkItem(delegate {
+                var latest=Updates.Fetch();
+                try { card.BeginInvoke((Action)delegate { FinishUpdateCheck(latest,manual); }); }
+                catch (InvalidOperationException) {} // The tray has already exited.
+            });
+        }
+
+        void FinishUpdateCheck(Version latest, bool manual)
+        {
+            if (closed || exiting) return;
+            checkingUpdates=false;
+            checkUpdates.Enabled=true;
+            checkUpdates.Text="检查更新";
+            if (latest!=null) {
+                string available=latest>Updates.Current ? latest.ToString() : null;
+                if (available!=card.UpdateVersion) {
+                    card.UpdateVersion=available;
+                    try { Registry.SetValue(SettingsKey,"LatestVersion",available??""); }
+                    catch (Exception) {}
+                    if (card.Visible) card.Present(data,busy,anchor);
+                }
+            }
+            if (!manual) return;
+            const string title="CodexQuota · 检查更新";
+            if (latest==null) MessageBox.Show("暂时无法连接 GitHub 或读取版本信息，请稍后再试。",title);
+            else if (latest<=Updates.Current) MessageBox.Show("当前已是最新版本 v"+Updates.Current.ToString(3)+"。",title);
+            else if (MessageBox.Show("发现新版本 v"+latest+"，要打开 GitHub 发布页吗？",title,
+                        MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes) OpenReleases();
+        }
+
         void Check()
         {
             if (busy || closed || exiting) return;
+#if !NO_UPDATE_CHECK
+            CheckForUpdates(false);
+#endif
             var now=DateTimeOffset.Now;
             var elapsed=now-lastQuery;
             if (data==null || elapsed>=Period || elapsed<TimeSpan.Zero || data.Expired(now)) {
@@ -152,7 +220,8 @@ namespace CodexQuota
             var now=DateTimeOffset.Now;
             if (data!=null && (data.Expired(now) || now-lastQuery>Period+TimeSpan.FromMinutes(5))) data=null;
             UpdateDisplay();
-            var result=await System.Threading.Tasks.Task.Run(() => Query.Read());
+            var token=shutdown.Token;
+            var result=await System.Threading.Tasks.Task.Run(() => Query.Read(token));
             if (closed) return;
             if (exiting) { ExitThread(); return; }
             data=result;
@@ -205,6 +274,8 @@ namespace CodexQuota
             if (disposing) {
                 stopRegistration.Unregister(null);
                 stopSignal.Dispose();
+                if (busy && !exiting) shutdown.Cancel();
+                shutdown.Dispose();
                 SystemEvents.UserPreferenceChanged-=OnThemeChanged;
                 SystemEvents.DisplaySettingsChanged-=OnThemeChanged;
                 timer.Dispose();
