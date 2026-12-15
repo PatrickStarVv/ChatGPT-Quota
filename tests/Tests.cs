@@ -157,11 +157,19 @@ namespace CodexQuota
             CheckUpdates();
             var single=Decode(@"{""rateLimitsByLimitId"":{""codex"":{""planType"":""pro"",""primary"":{""usedPercent"":4,""windowDurationMins"":10080,""resetsAt"":1797654480},""secondary"":null}},""rateLimits"":{""primary"":{""usedPercent"":25}}}");
             var pair=Decode(@"{""rateLimits"":{""primary"":{""usedPercent"":82,""windowDurationMins"":300,""resetsAt"":1797222900},""secondary"":{""usedPercent"":93,""windowDurationMins"":10080,""resetsAt"":1797654480}}}");
-            Expect(single.Remaining==96 && single.Windows.Length==1 && single.Windows[0].Label=="每周","prefer codex bucket, weekly only");
+            Expect(single.Remaining==96 && single.Windows.Length==1 && single.Windows[0].Label=="周额度","prefer codex bucket, weekly only");
             Expect(single.Windows[0].Reset.Value.UtcDateTime==new DateTime(2026,12,19,4,28,0,DateTimeKind.Utc),"reset seconds to local time");
             Expect(pair.Remaining==7 && pair.Windows.Length==2 && pair.Tip().Length<=63,"legacy pair, minimum and tooltip");
+            Expect(pair.Windows[0].Label=="5小时" && pair.Windows[1].Label=="周额度" &&
+                   pair.Tip().Contains("5小时 18%") && pair.Tip().Contains("周额度 7%"),"short labels in the dual window view");
+            var fiveHours=new Snapshot {Windows=new[]{pair.Windows[0]}};
+            Expect(fiveHours.Tip().StartsWith("Codex · 5小时 18%\n"),"five-hour tooltip");
+            Expect(new QuotaWindow{windowDurationMins=1440}.Label=="1天" &&
+                   new QuotaWindow{windowDurationMins=4320}.Label=="3天","other whole days use the actual duration");
+            Expect(new QuotaWindow{windowDurationMins=30}.Label=="30分钟" &&
+                   new QuotaWindow().Label=="本期额度","short and unknown window labels");
             var target=new DateTimeOffset(new DateTime(2026,12,19,12,28,0,DateTimeKind.Local));
-            var weekly=new QuotaWindow {usedPercent=7,windowDurationMins=10080,resetsAt=target.ToUnixTimeSeconds()};
+            var weekly=new QuotaWindow {usedPercent=1,windowDurationMins=10080,resetsAt=target.ToUnixTimeSeconds()};
             Expect(weekly.ResetLabel=="周六 12:28","weekday and time only");
             Expect(weekly.ResetTip(target.AddDays(-5).AddHours(-6),false)=="Resets in 5d 6h · 周六 12:28","concise reset line");
             Expect(weekly.Countdown(target.AddHours(-24))=="1d 0h","24 hour boundary");
@@ -176,6 +184,7 @@ namespace CodexQuota
             Expect(weekly.Countdown(target.AddSeconds(-58))=="<1m" && weekly.ResetTip(target,false)=="等待更新","last minute and expired");
             Expect(new QuotaWindow().ResetTip(target,false)=="重置时间未知","unknown reset");
             var demo=new Snapshot {Windows=new[]{weekly}};
+            Expect(demo.Tip(target.AddDays(-2)).StartsWith("Codex · 周额度 99%\n"),"weekly tooltip displays the actual remaining percentage");
             Expect(demo.Tip(target.AddHours(-48)).EndsWith("Resets in 2d 0h · 周六 12:28") && demo.Tip(target.AddHours(-36)).Contains("1d 12h"),"tooltip changes without requery");
             var screenshotTime=target.AddDays(-5).AddMinutes(-36);
             Expect(demo.Tip(screenshotTime).EndsWith("Resets in 5d 0h · 周六 12:28"),"zero hours retained without minutes in tooltip");
