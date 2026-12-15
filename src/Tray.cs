@@ -5,7 +5,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.1.0")]
 [assembly: System.Reflection.AssemblyTitle("CodexQuota")]
 
 namespace CodexQuota
@@ -41,7 +41,9 @@ namespace CodexQuota
         readonly ToolStripMenuItem reload;
         readonly ToolStripMenuItem startup;
         readonly ToolStripMenuItem checkUpdates;
+        int updateDays=1;
         long lastUpdateCheck;
+        string availableVersion;
         bool checkingUpdates;
         Snapshot data;
         Point anchor;
@@ -63,10 +65,12 @@ namespace CodexQuota
             card=new Card(Refresh,interval);
             card.UpdateClicked+=OpenReleases;
             try {
-                lastUpdateCheck=(long)Registry.GetValue(SettingsKey,"LastUpdateCheck",0L);
+                updateDays=Updates.NormalizeDays(Registry.GetValue(SettingsKey,"UpdateCheckDays",1));
+                lastUpdateCheck=Registry.GetValue(SettingsKey,"LastUpdateCheck",null) as long? ?? 0L;
                 var cached=Updates.ParseTag(Registry.GetValue(SettingsKey,"LatestVersion",null) as string);
-                if (cached!=null && cached>Updates.Current) card.UpdateVersion=cached.ToString();
+                if (cached!=null && cached>Updates.Current) availableVersion=cached.ToString();
             } catch (Exception) {}
+            UpdateNotice();
             int pid;
             using(var self=System.Diagnostics.Process.GetCurrentProcess()) pid=self.Id;
             stopSignal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\CodexQuota.Exit."+pid);
@@ -88,6 +92,15 @@ namespace CodexQuota
             startup = new ToolStripMenuItem("登录 Windows 时启动",null,ToggleStartup);
             menu.Items.Add(reload);
             menu.Items.Add(checkUpdates);
+            var schedule=new ToolStripMenuItem("自动检查更新");
+            var choices=(ToolStripDropDownMenu)schedule.DropDown;
+            choices.ShowImageMargin=false;
+            choices.ShowCheckMargin=true;
+            AddUpdateChoice(choices,"每天",1);
+            AddUpdateChoice(choices,"每周",7);
+            AddUpdateChoice(choices,"永不",0);
+            menu.Items.Add(schedule);
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(startup);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出 Codex 额度",null,delegate { RequestExit(); });
@@ -143,6 +156,38 @@ namespace CodexQuota
 
         TimeSpan Period { get { return TimeSpan.FromMinutes(card.Minutes); } }
 
+        void AddUpdateChoice(ToolStripDropDownMenu choices,string label,int days)
+        {
+            var item=new ToolStripMenuItem(label) { Checked=updateDays==days };
+            item.Click+=delegate {
+                if (updateDays==days) return;
+                updateDays=days;
+                foreach (ToolStripMenuItem option in choices.Items) option.Checked=option==item;
+                try { Registry.SetValue(SettingsKey,"UpdateCheckDays",days,RegistryValueKind.DWord); }
+                catch (Exception) {
+                    MessageBox.Show("无法保存自动检查更新的设置，本次运行仍将使用新设置。","CodexQuota");
+                }
+                UpdateNotice();
+                CheckAutomaticUpdates();
+            };
+            choices.Items.Add(item);
+        }
+
+        void UpdateNotice()
+        {
+            string notice=updateDays==0 ? null : availableVersion;
+            if (card.UpdateVersion==notice) return;
+            card.UpdateVersion=notice;
+            if (card.Visible) card.Present(data,busy,anchor);
+        }
+
+        void CheckAutomaticUpdates()
+        {
+#if !NO_UPDATE_CHECK
+            if (updateDays!=0) CheckForUpdates(false);
+#endif
+        }
+
         void OpenReleases()
         {
             try {
@@ -156,7 +201,7 @@ namespace CodexQuota
         {
             if (checkingUpdates || closed || exiting) return;
             long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            if (!manual && !Updates.Due(lastUpdateCheck,now)) return;
+            if (!manual && !Updates.Due(lastUpdateCheck,now,updateDays)) return;
             checkingUpdates=true;
             checkUpdates.Enabled=false;
             checkUpdates.Text="正在检查更新…";
@@ -179,11 +224,11 @@ namespace CodexQuota
             checkUpdates.Text="检查更新";
             if (latest!=null) {
                 string available=latest>Updates.Current ? latest.ToString() : null;
-                if (available!=card.UpdateVersion) {
-                    card.UpdateVersion=available;
+                if (available!=availableVersion) {
+                    availableVersion=available;
                     try { Registry.SetValue(SettingsKey,"LatestVersion",available??""); }
                     catch (Exception) {}
-                    if (card.Visible) card.Present(data,busy,anchor);
+                    UpdateNotice();
                 }
             }
             if (!manual) return;
@@ -197,9 +242,7 @@ namespace CodexQuota
         void Check()
         {
             if (busy || closed || exiting) return;
-#if !NO_UPDATE_CHECK
-            CheckForUpdates(false);
-#endif
+            CheckAutomaticUpdates();
             var now=DateTimeOffset.Now;
             var elapsed=now-lastQuery;
             if (data==null || elapsed>=Period || elapsed<TimeSpan.Zero || data.Expired(now)) {

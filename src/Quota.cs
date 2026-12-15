@@ -187,7 +187,7 @@ namespace CodexQuota
             stop.ThrowIfCancellationRequested();
             var json = new JavaScriptSerializer();
             p.StandardInput.AutoFlush = true;
-            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""Codex Quota"",""version"":""1.4.0""}}}");
+            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""Codex Quota"",""version"":""1.4.1""}}}");
             var clock = Stopwatch.StartNew();
             for (;;) {
                 int timeout = 25000 - (int)clock.ElapsedMilliseconds;

@@ -12,9 +12,15 @@ namespace CodexQuota
         internal const string Page = "https://github.com/PatrickStarVv/CodexQuota/releases/latest";
         internal static readonly Version Current = typeof(Updates).Assembly.GetName().Version;
 
-        internal static bool Due(long last, long now)
+        internal static int NormalizeDays(object value)
         {
-            return last<=0 || now<last || now-last>=86400;
+            int days=value is int ? (int)value : 1;
+            return days==0 || days==7 ? days : 1;
+        }
+
+        internal static bool Due(long last, long now, int days=1)
+        {
+            return days>0 && (last<=0 || now<last || now-last>=days*86400L);
         }
 
         internal static Version ParseTag(string tag)
