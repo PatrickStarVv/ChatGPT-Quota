@@ -52,9 +52,18 @@ namespace CodexQuota
                    Updates.ParseRelease(release.Replace("false}","true}"))==null,"ignore drafts and prereleases");
             Expect(Updates.ParseRelease("{}")==null && Updates.ParseRelease(@"{""tag_name"":""v1.10.0""}")==null &&
                    Updates.ParseRelease(release.Replace("v1.10.0","invalid"))==null,"reject incomplete or invalid releases");
+            Expect(Updates.NormalizeDays(0)==0 && Updates.NormalizeDays(1)==1 && Updates.NormalizeDays(7)==7,
+                   "preserve supported update intervals");
+            Expect(Updates.NormalizeDays(null)==1 && Updates.NormalizeDays("7")==1 && Updates.NormalizeDays(0L)==1
+                   && Updates.NormalizeDays(-1)==1 && Updates.NormalizeDays(2)==1,"default to daily for missing or invalid settings");
             const long last=1700000000;
-            Expect(Updates.Due(0,42) && Updates.Due(last,last-1) && !Updates.Due(last,last+86399)
-                   && Updates.Due(last,last+86400),"first check, clock rollback and 24-hour boundary");
+            foreach (int days in new[]{1,7}) {
+                long due=last+days*86400L;
+                Expect(Updates.Due(0,42,days) && Updates.Due(last,last-1,days) && !Updates.Due(last,due-1,days)
+                       && Updates.Due(last,due,days),"first check, clock rollback and interval boundary, days="+days);
+            }
+            Expect(!Updates.Due(0,42,0) && !Updates.Due(last,last-1,0) && !Updates.Due(last,last+30*86400L,0),
+                   "skip all automatic checks when disabled");
         }
 
         static void MakeIcon(string file)
