@@ -5,7 +5,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.4.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.3.0")]
 [assembly: System.Reflection.AssemblyTitle("CodexQuota")]
 
 namespace CodexQuota
@@ -40,7 +40,9 @@ namespace CodexQuota
         readonly Card card;
         readonly ToolStripMenuItem reload;
         readonly ToolStripMenuItem startup;
-        readonly ToolStripMenuItem checkUpdates;
+        const string NowLabel = "Now";
+        readonly ToolStripMenuItem checkNow;
+        ToolStripMenuItem selectedFrequency;
         int updateDays=1;
         long lastUpdateCheck;
         string availableVersion;
@@ -88,18 +90,21 @@ namespace CodexQuota
             menu.ShowImageMargin = false;
             menu.ShowCheckMargin = true;
             reload = new ToolStripMenuItem("立即刷新",null,delegate { Refresh(); });
-            checkUpdates = new ToolStripMenuItem("检查更新",null,delegate { CheckForUpdates(true); });
+            checkNow = new ToolStripMenuItem(NowLabel,null,delegate { CheckForUpdates(true); });
             startup = new ToolStripMenuItem("登录 Windows 时启动",null,ToggleStartup);
             menu.Items.Add(reload);
-            menu.Items.Add(checkUpdates);
-            var schedule=new ToolStripMenuItem("自动检查更新");
-            var choices=(ToolStripDropDownMenu)schedule.DropDown;
+            var updates=new ToolStripMenuItem("检查更新");
+            var choices=(ToolStripDropDownMenu)updates.DropDown;
             choices.ShowImageMargin=false;
             choices.ShowCheckMargin=true;
+            choices.Items.Add(checkNow);
+            choices.Items.Add(new ToolStripSeparator());
             AddUpdateChoice(choices,"每天",1);
             AddUpdateChoice(choices,"每周",7);
             AddUpdateChoice(choices,"永不",0);
-            menu.Items.Add(schedule);
+            choices.Items.Add(new ToolStripSeparator());
+            choices.Items.Add(new ToolStripMenuItem("v"+Updates.Current.ToString(3)) { Enabled=false });
+            menu.Items.Add(updates);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(startup);
             menu.Items.Add(new ToolStripSeparator());
@@ -159,10 +164,13 @@ namespace CodexQuota
         void AddUpdateChoice(ToolStripDropDownMenu choices,string label,int days)
         {
             var item=new ToolStripMenuItem(label) { Checked=updateDays==days };
+            if (item.Checked) selectedFrequency=item;
             item.Click+=delegate {
                 if (updateDays==days) return;
+                selectedFrequency.Checked=false;
+                item.Checked=true;
+                selectedFrequency=item;
                 updateDays=days;
-                foreach (ToolStripMenuItem option in choices.Items) option.Checked=option==item;
                 try { Registry.SetValue(SettingsKey,"UpdateCheckDays",days,RegistryValueKind.DWord); }
                 catch (Exception) {
                     MessageBox.Show("无法保存自动检查更新的设置，本次运行仍将使用新设置。","CodexQuota");
@@ -203,12 +211,14 @@ namespace CodexQuota
             long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if (!manual && !Updates.Due(lastUpdateCheck,now,updateDays)) return;
             checkingUpdates=true;
-            checkUpdates.Enabled=false;
-            checkUpdates.Text="正在检查更新…";
-            // Record the attempt even when offline so quota refreshes never cause rapid retries.
-            lastUpdateCheck=now;
-            try { Registry.SetValue(SettingsKey,"LastUpdateCheck",now,RegistryValueKind.QWord); }
-            catch (Exception) {}
+            checkNow.Enabled=false;
+            checkNow.Text="检查中…";
+            // Count offline attempts, but never postpone the next automatic check with Now.
+            if (!manual) {
+                lastUpdateCheck=now;
+                try { Registry.SetValue(SettingsKey,"LastUpdateCheck",now,RegistryValueKind.QWord); }
+                catch (Exception) {}
+            }
             ThreadPool.QueueUserWorkItem(delegate {
                 var latest=Updates.Fetch();
                 try { card.BeginInvoke((Action)delegate { FinishUpdateCheck(latest,manual); }); }
@@ -220,8 +230,8 @@ namespace CodexQuota
         {
             if (closed || exiting) return;
             checkingUpdates=false;
-            checkUpdates.Enabled=true;
-            checkUpdates.Text="检查更新";
+            checkNow.Enabled=true;
+            checkNow.Text=NowLabel;
             if (latest!=null) {
                 string available=latest>Updates.Current ? latest.ToString() : null;
                 if (available!=availableVersion) {
