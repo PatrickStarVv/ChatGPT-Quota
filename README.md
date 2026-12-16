@@ -2,7 +2,7 @@
 
 在 Windows 任务栏查看 ChatGPT 账号的 Codex 剩余额度。有多个周期时，托盘显示最低剩余百分比。
 
-[**下载 Windows 安装包 · v1.5.0**](https://github.com/PatrickStarVv/CodexQuota/releases/download/v1.5.0/ChatGPTQuota-Setup-v1.5.0.exe) · [更新日志](https://github.com/PatrickStarVv/CodexQuota/releases) · [反馈问题](https://github.com/PatrickStarVv/CodexQuota/issues)
+[**下载 Windows 安装包 · v1.5.1**](https://github.com/PatrickStarVv/CodexQuota/releases/download/v1.5.1/ChatGPTQuota-Setup-v1.5.1.exe) · [更新日志](https://github.com/PatrickStarVv/CodexQuota/releases) · [反馈问题](https://github.com/PatrickStarVv/CodexQuota/issues)
 
 ## 使用
 
@@ -30,7 +30,7 @@
 
 ## 其他说明
 
-<details>
+<details open>
 <summary>刷新、更新与卸载</summary>
 
 - 右键打开「刷新间隔」，可选 1、2、5、10、15 或 30 分钟。
@@ -43,7 +43,8 @@
 <summary>运行环境与显示说明</summary>
 
 - 需要 Windows 和 .NET Framework 4.8。安装包未签名。
-- 剩余 ≤ 25% 显示琥珀色，≤ 10% 显示红色。若一直显示灰色横线，单击查看原因。
+- 托盘数字和详情面板按剩余额度着色。50%～100% 为绿色，20%～49% 为琥珀色，0%～19% 为红色。
+- 灰色横线表示暂时没有额度数据，可单击查看原因。
 - 额度周期因账号而异，重置时刻按本地时区显示。悬停样式跟随 Windows。
 
 </details>
