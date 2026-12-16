@@ -66,14 +66,14 @@ namespace CodexQuota
 
         public string ResetStatus
         {
-            get { return Reset.HasValue ? "等待更新" : "重置时间未知"; }
+            get { return Reset.HasValue ? "等待刷新" : "重置时间未知"; }
         }
 
         public string ResetTip(DateTimeOffset now,bool compact)
         {
             string duration=Countdown(now);
             if (duration.Length==0) return ResetStatus;
-            return (compact ? "" : "Resets in ")+duration+" · "+ResetLabel;
+            return compact ? duration+"（"+ResetLabel+"）" : "Resets in "+duration+" · "+ResetLabel;
         }
     }
 
@@ -109,7 +109,7 @@ namespace CodexQuota
                     b = data.rateLimits;
             }
             if (b == null || (b.primary == null && b.secondary == null))
-                return new Snapshot { Error = "账号暂未提供 Codex 额度" };
+                return new Snapshot { Error = "账号暂未提供额度数据" };
             var windows = new [] { b.primary, b.secondary }.Where(w => w != null && w.usedPercent.HasValue).ToArray();
             if (windows.Length == 0) return new Snapshot { Error = "当前额度数据不可用" };
             var plan = b.planType ?? "";
@@ -129,7 +129,7 @@ namespace CodexQuota
         // A local display tick never initiates a query unless a reset or refresh is due.
         public TimeSpan NextTick(DateTimeOffset now,TimeSpan untilQuery)
         {
-            var delay=untilQuery < TimeSpan.FromMinutes(1) ? untilQuery : TimeSpan.FromMinutes(1);
+            var delay=untilQuery;
             foreach (var window in Windows) {
                 var reset=window.Reset;
                 if (!reset.HasValue || reset.Value<=now) continue;
@@ -149,29 +149,32 @@ namespace CodexQuota
 
         public string Tip(DateTimeOffset now)
         {
-            if (Error != null) return "Codex · " + Error;
+            // .NET Framework NotifyIcon.Text rejects strings longer than 63 UTF-16 units.
+            string text=TipText(now);
+            if (text.Length<=63) return text;
+            if (Error!=null) return "ChatGPT · 暂无法获取额度";
+            string compact="ChatGPT";
+            foreach (var w in Windows) compact+="\n"+w.Label+" "+w.Remaining+"%";
+            return compact;
+        }
+
+        string TipText(DateTimeOffset now)
+        {
+            if (Error != null) return "ChatGPT · " + Error;
             if (Windows.Length==1) {
                 var one=Windows[0];
-                string full="Codex · "+one.Label+" "+one.Remaining+"%\n"+one.ResetTip(now,false);
-                if (full.Length<=63) return full;
+                return "ChatGPT · "+one.Label+" "+one.Remaining+"%\n"+one.ResetTip(now,false);
             }
-            string tip = "Codex";
+            string tip="ChatGPT";
             foreach (var w in Windows)
-                tip += "\n" + w.Label + " " + w.Remaining + "% " + w.ResetTip(now,true);
-            if (tip.Length<=63) return tip;
-            // Keep both countdowns even when the two local reset times would exceed NotifyIcon.Text.
-            tip="Codex";
-            foreach (var w in Windows) {
-                string duration=w.Countdown(now);
-                tip+="\n"+w.Label+" "+w.Remaining+"% "+(duration.Length>0 ? duration : w.ResetStatus);
-            }
-            return tip.Length <= 63 ? tip : "Codex · 最低剩余 " + Remaining + "%\n单击查看各周期";
+                tip+="\n"+w.Label+" "+w.Remaining+"% "+w.ResetTip(now,true);
+            return tip;
         }
     }
 
     internal static class Query
     {
-        // Use only the per-user Codex Desktop install. Its version directory changes on updates.
+        // The ChatGPT desktop app still ships the per-user Codex helper here.
         static string FindClient()
         {
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"OpenAI\Codex\bin");
@@ -186,17 +189,17 @@ namespace CodexQuota
             stop.ThrowIfCancellationRequested();
             var json = new JavaScriptSerializer();
             p.StandardInput.AutoFlush = true;
-            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""Codex Quota"",""version"":""1.4.3""}}}");
+            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""ChatGPT Quota"",""version"":""1.5.0""}}}");
             var clock = Stopwatch.StartNew();
             for (;;) {
                 int timeout = 25000 - (int)clock.ElapsedMilliseconds;
                 var line = p.StandardOutput.ReadLineAsync();
                 if (timeout <= 0 || !line.Wait(timeout,stop)) return new Snapshot { Error = "查询超时，请检查网络" };
                 stop.ThrowIfCancellationRequested();
-                if (line.Result == null) return new Snapshot { Error = "Codex 查询进程已断开" };
+                if (line.Result == null) return new Snapshot { Error = "ChatGPT 连接已断开" };
                 var message = json.Deserialize<Dictionary<string, object>>(line.Result);
                 if (message == null || !message.ContainsKey("id") || message.ContainsKey("method")) continue;
-                if (message.ContainsKey("error")) return new Snapshot { Error = "请检查 Codex 登录状态和网络" };
+                if (message.ContainsKey("error")) return new Snapshot { Error = "请检查 ChatGPT 登录状态和网络" };
                 if (Object.Equals(message["id"], 1)) {
                     p.StandardInput.WriteLine(@"{""method"":""initialized""}");
                     p.StandardInput.WriteLine(@"{""method"":""account/rateLimits/read"",""id"":2}");
@@ -221,11 +224,17 @@ namespace CodexQuota
 
         internal static Snapshot ReadClient(Process p, CancellationToken stop)
         {
-            try {
-                p.BeginErrorReadLine();
-                return Exchange(p,stop);
-            } finally {
-                CloseClient(p,stop);
+            using (var output=p.StandardOutput)
+            using (var error=p.StandardError) {
+                // Drain diagnostics without buffering entire lines or retaining process handles.
+                var drain=error.BaseStream.CopyToAsync(Stream.Null,4096);
+                try {
+                    return Exchange(p,stop);
+                } finally {
+                    CloseClient(p,stop);
+                    // A descendant may still hold the pipe open. Never wait indefinitely for EOF.
+                    try { drain.Wait(150); } catch (AggregateException) { }
+                }
             }
         }
 
@@ -234,7 +243,7 @@ namespace CodexQuota
             try {
                 stop.ThrowIfCancellationRequested();
                 string exe = FindClient();
-                if (exe == null) return new Snapshot { Error = "未找到本机 Codex 桌面客户端" };
+                if (exe == null) return new Snapshot { Error = "未找到新版 ChatGPT 桌面应用" };
                 var start = new ProcessStartInfo(exe, "app-server --stdio") {
                     WorkingDirectory = Path.GetDirectoryName(exe),
                     UseShellExecute = false, CreateNoWindow = true,

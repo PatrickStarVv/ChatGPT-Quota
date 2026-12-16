@@ -126,18 +126,18 @@ namespace CodexQuota
         const int Wide = 316;
         const int Row = 102;
         const int UpdateHeight = 40;
-        int tall;
+        int FooterTop { get { return UpdateTop + (HasUpdate ? UpdateHeight : 0); } }
+        int Tall { get { return FooterTop + 52; } }
         float scale;
-        bool dark, choosing;
-        const int ItemHeight = 25;
-        int hover, selected = -1;
+        bool dark;
+        enum Target { None, Refresh, Update }
+        Target hover;
         public static readonly int[] Choices = { 1, 2, 5, 10, 15, 30 };
         public int Minutes { get; private set; }
-        public event Action<int> IntervalChanged;
         internal string UpdateVersion { get; set; }
         internal event Action UpdateClicked;
         bool HasUpdate { get { return !String.IsNullOrEmpty(UpdateVersion); } }
-        int UpdateTop { get { return tall-52-UpdateHeight; } }
+        int UpdateTop { get { return 56 + (data==null ? 1 : Math.Max(1,data.Windows.Length))*Row; } }
         Snapshot data;
         bool busy;
         readonly Action refresh;
@@ -152,36 +152,20 @@ namespace CodexQuota
             DoubleBuffered = true;
             ShowInTaskbar = false;
             TopMost = true;
-            Text = "Codex 额度";
+            Text = "ChatGPT 额度";
             KeyPreview = true;
             using (var g = CreateGraphics()) scale = g.DpiX / 96f;
             Deactivate += delegate { Hide(); };
-            VisibleChanged += delegate { if (!Visible) CloseChoices(); };
             KeyDown += delegate(object s, KeyEventArgs e) {
-                if (choosing) {
-                    if (e.KeyCode == Keys.Escape) CloseChoices();
-                    if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) Choose(selected);
-                    if (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down) {
-                        selected = (selected + Choices.Length + (e.KeyCode == Keys.Down ? 1 : -1)) % Choices.Length;
-                        Invalidate();
-                    }
-                    e.SuppressKeyPress = true;
-                    return;
-                }
-                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Down) OpenChoices();
                 if (e.KeyCode == Keys.Escape) Hide();
-                if (e.KeyCode == Keys.F5 || e.KeyCode == Keys.Enter) refresh();
+                if (!busy && (e.KeyCode == Keys.F5 || e.KeyCode == Keys.Enter)) refresh();
                 if (e.KeyCode == Keys.U && HasUpdate && UpdateClicked!=null) {
                     e.SuppressKeyPress=true;
                     UpdateClicked();
                 }
             };
-            MouseMove += delegate(object s, MouseEventArgs e) {
-                int item = ItemAt(e.Location);
-                if (item >= 0 && item != selected) { selected = item; Invalidate(); }
-                SetHover(choosing ? (item>=0 ? 3 : 0) : ButtonAt(e.Location));
-            };
-            MouseLeave += delegate { SetHover(0); };
+            MouseMove += delegate(object s, MouseEventArgs e) { SetHover(ButtonAt(e.Location)); };
+            MouseLeave += delegate { SetHover(Target.None); };
             MouseClick += delegate(object s, MouseEventArgs e) {
                 if (e.Button == MouseButtons.Left) ClickAt(e.Location);
             };
@@ -198,89 +182,64 @@ namespace CodexQuota
             DwmSetWindowAttribute(Handle,33,ref round,4);
         }
 
-        int MenuTop { get { return tall-52-Choices.Length*ItemHeight; } }
-        int ItemAt(Point p)
+        internal void SetInterval(int minutes)
         {
-            float y = p.Y/scale - MenuTop;
-            if (!choosing || p.X < 98*scale || p.X >= 198*scale || y < 0 || y >= Choices.Length*ItemHeight) return -1;
-            return (int)(y/ItemHeight);
+            if (minutes==Minutes || Array.IndexOf(Choices,minutes)<0) return;
+            Minutes=minutes;
+            Invalidate();
         }
-        int ButtonAt(Point p)
+        Target ButtonAt(Point p)
         {
             if (HasUpdate && p.X>=20*scale && p.X<296*scale &&
-                p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale) return 4;
-            if (p.Y < (tall-42)*scale || p.Y >= (tall-10)*scale) return 0;
-            if (p.X >= 98*scale && p.X < 198*scale) return 1;
-            return !busy && p.X >= 205*scale && p.X < 297*scale ? 2 : 0;
+                p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale) return Target.Update;
+            if (!busy && p.X>=205*scale && p.X<297*scale &&
+                p.Y>=(FooterTop+10)*scale && p.Y<(FooterTop+42)*scale) return Target.Refresh;
+            return Target.None;
         }
         internal void ClickAt(Point p)
         {
-            if (choosing) { Choose(ItemAt(p)); return; }
-            int button=ButtonAt(p);
-            if (button==1) OpenChoices();
-            if (button==2) refresh();
-            if (button==4 && UpdateClicked!=null) UpdateClicked();
+            var button=ButtonAt(p);
+            if (button==Target.Refresh) refresh();
+            if (button==Target.Update && UpdateClicked!=null) UpdateClicked();
         }
-        void OpenChoices()
-        {
-            selected=Array.IndexOf(Choices,Minutes);
-            choosing=true;
-            SetHover(0);
-            Invalidate();
-        }
-        void CloseChoices()
-        {
-            choosing=false;
-            SetHover(0);
-            Invalidate();
-        }
-        void Choose(int index)
-        {
-            CloseChoices();
-            if (index<0 || Choices[index]==Minutes) return;
-            Minutes=Choices[index];
-            if (IntervalChanged!=null) IntervalChanged(Minutes);
-        }
-        void SetHover(int value)
+        void SetHover(Target value)
         {
             if (hover == value) return;
             hover = value;
-            Cursor = hover!=0 ? Cursors.Hand : Cursors.Default;
+            Cursor = hover!=Target.None ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
-        public void Present(Snapshot snap, bool loading, Point anchor)
+        public void Present(Snapshot snap, bool loading, Point anchor, string tip)
         {
             bool light = true;
             try {
                 light = (int)Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1) != 0;
             } catch (Exception) {}
-            Configure(snap,loading,!light,scale);
-            Rectangle area = Screen.FromPoint(anchor).WorkingArea;
-            int x = Math.Max(area.Left+8,Math.Min(area.Right-Width-10,anchor.X-Width/2));
-            int y = anchor.Y < area.Top ? area.Top + 10 : area.Bottom-Height-10;
-            Location = new Point(x,y);
+            Configure(snap,loading,!light,scale,tip);
+            Rectangle area=Screen.FromPoint(anchor).WorkingArea;
+            int x=Math.Max(area.Left+8,Math.Min(area.Right-Width-10,anchor.X-Width/2));
+            int y=anchor.Y<area.Top ? area.Top+10 : area.Bottom-Height-10;
+            Location=new Point(x,y);
             if (!Visible) { Show(); Activate(); }
         }
-        public void Configure(Snapshot snap, bool loading, bool night, float dpi)
+        public void Configure(Snapshot snap, bool loading, bool night, float dpi, string tip=null)
         {
             data = snap;
             busy = loading;
             dark = night;
             scale = dpi;
-            tall = 56 + Math.Max(1, data == null ? 0 : data.Windows.Length)*Row + 52;
-            if (HasUpdate) tall+=UpdateHeight;
-            ClientSize = new Size((int)Math.Round(Wide*scale),(int)Math.Round(tall*scale));
-            AccessibleName = data == null ? "正在查询 Codex 额度" : data.Tip();
-            AccessibleDescription = HasUpdate ? "发现新版本 v"+UpdateVersion+"，按 U 打开 GitHub 发布页" : null;
-            SetHover(0);
+            ClientSize=new Size((int)Math.Round(Wide*scale),(int)Math.Round(Tall*scale));
+            AccessibleName = data == null ? "查询额度中…" : tip ?? data.Tip();
+            AccessibleDescription = HasUpdate ? "新版本 v"+UpdateVersion+"，按 U 打开 GitHub 发布页" : null;
+            SetHover(Target.None);
             Invalidate();
         }
 
-        static void Write(Graphics g,string text,Color color,float size,float x,float y,float w,float h,bool bold=false,bool right=false,bool latin=false)
+        static void Write(Graphics g,string text,Color color,float size,float x,float y,float w,float h,bool bold=false,StringAlignment align=StringAlignment.Near,bool latin=false)
         {
             using (var font = new Font(latin ? "Segoe UI" : "Microsoft YaHei UI", size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
             using (var brush = new SolidBrush(color))
-            using (var fmt = new StringFormat { Alignment = right ? StringAlignment.Far : StringAlignment.Near,
+            using (var fmt = new StringFormat { Alignment = align,
                 LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
                 g.DrawString(text,font,brush,new RectangleF(x,y,w,h),fmt);
         }
@@ -302,43 +261,46 @@ namespace CodexQuota
                 g.DrawLines(pen,new [] {new Point(26,25),new Point(30,29),new Point(26,33)});
                 g.DrawLine(pen,33,33,39,33);
             }
-            Write(g,"Codex 额度",fg,16,52,14,149,30,true);
+            Write(g,"ChatGPT 额度",fg,16,52,14,140,30,true);
             if (data != null && data.Plan.Length>0) {
                 int w=Math.Min(104,24+8*data.Plan.Length);
                 Art.Box(g,soft,296-w,18,w,23,11);
-                Write(g,data.Plan,sub,11,296-w,18,w-11,22,true,true,true);
+                Write(g,data.Plan,sub,11,296-w,18,w,23,true,StringAlignment.Center,true);
             }
             if (data==null || data.Error != null) {
-                Write(g,data==null ? "正在查询额度…" : "暂时无法显示额度",fg,17,18,67,280,31,true);
-                Write(g,data==null ? "正在连接本机 Codex" : data.Error,sub,13,18,100,280,27);
+                Write(g,data==null ? "查询额度中…" : "暂无法获取额度",fg,17,18,67,280,31,true);
+                Write(g,data==null ? "正在连接 ChatGPT" : data.Error,sub,13,18,100,280,27);
             } else {
                 int y=56;
                 var now=DateTimeOffset.Now;
                 foreach (var w in data.Windows) {
                     int n=w.Remaining;
                     Color bar=n>25 ? accent : dark ? Art.Level(n) : n>10 ? Color.FromArgb(205,126,0) : Color.FromArgb(207,62,51);
-                    Write(g,w.Label,fg,14,18,y+4,180,35,true);
-                    Write(g,n+"%",fg,28,194,y-2,105,44,true,true,true);
+                    string label=w.Label;
+                    // Leading digits have a wider left bearing than Chinese glyphs.
+                    float labelX=Char.IsDigit(label[0]) ? 17 : (float)Math.Ceiling(18*scale)/scale;
+                    Write(g,label,fg,14,labelX,y+4,180,35,true);
+                    Write(g,n+"%",fg,28,194,y-2,105,44,true,StringAlignment.Far,true);
                     Art.Box(g,line,20,y+47,276,8,4);
                     if (n>0) Art.Box(g,bar,20,y+47,2.76f*n,8,4);
                     string duration=w.Countdown(now);
                     if (duration.Length==0) {
                         Write(g,w.ResetStatus,sub,12,18,y+61,280,28);
                     } else {
-                        Write(g,"Resets in",sub,13,18,y+61,63,28,false,false,true);
-                        Write(g,duration,fg,14,79,y+61,127,28,true,false,true);
-                        Write(g,w.ResetLabel,sub,13,205,y+61,93,28,false,true);
+                        Write(g,"Resets in",sub,13,18,y+61,63,28,latin:true);
+                        Write(g,duration,fg,14,79,y+61,127,28,true,latin:true);
+                        Write(g,w.ResetLabel,sub,13,205,y+61,93,28,align:StringAlignment.Far);
                     }
                     y+=Row;
                 }
             }
-            int top=tall-52;
+            int top=FooterTop;
             if (HasUpdate) {
                 int y=UpdateTop;
                 Color link=dark ? accent : Color.FromArgb(0,105,78);
-                Art.Box(g,Color.FromArgb(hover==4 ? 42 : 23,accent),20,y,276,30,8);
-                Write(g,"发现新版本 v"+UpdateVersion,link,12,29,y,185,30,true);
-                Write(g,"GitHub",link,12,216,y,49,30,false,true,true);
+                Art.Box(g,Color.FromArgb(hover==Target.Update ? 42 : 23,accent),20,y,276,30,8);
+                Write(g,"新版本 v"+UpdateVersion,link,12,29,y,185,30,true);
+                Write(g,"GitHub",link,12,216,y,49,30,false,StringAlignment.Far,true);
                 using (var pen=new Pen(link,1.5f)) {
                     g.DrawLine(pen,273,y+19,281,y+11);
                     g.DrawLines(pen,new [] {new Point(274,y+11),new Point(281,y+11),new Point(281,y+18)});
@@ -346,36 +308,27 @@ namespace CodexQuota
             }
             using (var pen=new Pen(line,1)) {
                 g.DrawLine(pen,20,top,296,top);
-                g.DrawRectangle(pen,0,0,Wide-1,tall-1);
+                g.DrawRectangle(pen,0,0,Wide-1,Tall-1);
             }
-            Write(g,busy ? "正在更新…" : (data == null || data.Error != null ? "稍后重试" : data.Time.ToString("HH:mm")+" 更新"),sub,12,18,top,79,52);
-            Art.Box(g,hover==1 || choosing ? line : soft,98,top+10,100,32,8);
-            Write(g,"每 "+Minutes+" 分钟",fg,12,107,top+10,73,32);
-            using(var pen=new Pen(sub,1.4f)) {
-                int d = choosing ? -2 : 2;
-                g.DrawLines(pen,new [] {new Point(177,top+26-d),new Point(181,top+26+d),new Point(185,top+26-d)});
+            string status=busy ? "刷新中…" : data==null || data.Error!=null ? "稍后重试" : "刷新于 "+data.Time.ToString("HH:mm");
+            Color muted=dark ? Color.FromArgb(181,192,204) : sub;
+            Write(g,status,muted,12.5f,18,top,94,52);
+            using(var pen=new Pen(dark ? Color.FromArgb(73,83,97) : line,1))
+                g.DrawLine(pen,112,top+19,112,top+33);
+            using(var pen=new Pen(muted,1.2f)) {
+                pen.StartCap=pen.EndCap=LineCap.Round;
+                pen.LineJoin=LineJoin.Round;
+                g.DrawArc(pen,125,top+20,12,12,224,298);
+                g.DrawLines(pen,new[]{new PointF(126.8f,top+18.8f),new PointF(126.8f,top+21.8f),new PointF(129.8f,top+21.8f)});
+                g.DrawLines(pen,new[]{new PointF(131,top+22.8f),new PointF(131,top+26),new PointF(133.2f,top+27.5f)});
             }
-            Art.Box(g,hover==2 ? line : soft,205,top+10,92,32,8);
+            Write(g,Minutes+"m",muted,12.5f,141,top,54,52);
+            Art.Box(g,hover==Target.Refresh ? line : soft,205,top+10,92,32,8);
             using(var pen=new Pen(busy ? sub : fg,1.4f)) {
-                g.DrawArc(pen,218,top+21,10,10,5,300);
-                g.DrawLines(pen,new [] { new Point(224,top+24),new Point(228,top+24),new Point(228,top+20) });
+                g.DrawArc(pen,228,top+21,10,10,5,300);
+                g.DrawLines(pen,new [] { new Point(234,top+24),new Point(238,top+24),new Point(238,top+20) });
             }
-            Write(g,"刷新",busy ? sub : fg,13,239,top+10,53,32);
-            if (choosing) {
-                int height=Choices.Length*ItemHeight;
-                Art.Box(g,Color.FromArgb(40,Color.Black),96,MenuTop-3,104,height+12,10);
-                Art.Box(g,line,98,MenuTop-4,100,height+8,9);
-                Art.Box(g,dark ? Color.FromArgb(38,43,52) : Color.White,99,MenuTop-3,98,height+6,8);
-                for (int i=0;i<Choices.Length;i++) {
-                    int y=MenuTop+i*ItemHeight;
-                    if (i==selected) Art.Box(g,line,102,y,92,ItemHeight,5);
-                    if (Choices[i]==Minutes) {
-                        using(var pen=new Pen(accent,1.8f))
-                            g.DrawLines(pen,new [] {new Point(110,y+12),new Point(113,y+15),new Point(119,y+9)});
-                    }
-                    Write(g,Choices[i]+" 分钟",fg,12,126,y,65,ItemHeight);
-                }
-            }
+            Write(g,"刷新",busy ? sub : fg,13,242,top+10,38,32,align:StringAlignment.Center);
         }
     }
 }

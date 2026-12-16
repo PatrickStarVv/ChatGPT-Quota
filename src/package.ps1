@@ -46,13 +46,19 @@ try {
     $product='{15657FE8-F8CB-4C4E-B55B-C8B6A622D1CF}'
     $component='{CE0DD975-BFCE-4889-BDC6-97E959EB290F}'
     $startup='{32BD4994-54D1-4D5D-83CA-75063D464207}'
-    $name='CodexQuota'
+    $desktop='{3787642E-75DB-4BAE-B7F4-B0CAEC69A82D}'
+    $desktopFolder='DesktopFolder'
+    $settings='Software\CodexQuotaTray'
+    $name='ChatGPT Quota'
     $runName='CodexQuotaTray'
     if ($TestPackage) {
         $msi=Join-Path $build 'TestOnly.msi'
         $product='{62F901B6-71BC-48B3-A7B8-BEC3A94732F3}'
         $component='{209F7A2A-9972-46C7-9638-5FFB973ACC70}'
         $startup='{4CCBD0B0-44F2-430E-8390-35585CC64601}'
+        $desktop='{3FB61E44-826B-4589-ABCE-CD67E0B7FBB5}'
+        $desktopFolder='INSTALLDIR'
+        $settings='Software\CodexQuotaPackageTest'
         $name='CodexQuotaPackageTest'
         $runName='CodexQuotaTrayPackageTest'
     }
@@ -62,7 +68,7 @@ try {
     $installer=New-Object -ComObject WindowsInstaller.Installer
     $database=Invoke-InstallerMember $installer 'OpenDatabase' @($msi,3)
     $summary=Invoke-InstallerMember $database 'SummaryInformation' @(16) 'GetProperty'
-    $properties=@{1=1252;2='Installation Database';3=$name;4='CodexQuota';7='Intel;1033';9=([guid]::NewGuid().ToString('B').ToUpperInvariant());14=300;15=10;18='CodexQuota Builder';19=2}
+    $properties=@{1=1252;2='Installation Database';3=$name;4='ChatGPT Quota';7='Intel;1033';9=([guid]::NewGuid().ToString('B').ToUpperInvariant());14=300;15=10;18='ChatGPT Quota Builder';19=2}
     foreach ($id in $properties.Keys) { Invoke-InstallerMember $summary 'Property' @($id,$properties[$id]) 'SetProperty' }
     Invoke-InstallerMember $summary 'Persist'
     $tables=@'
@@ -76,25 +82,31 @@ CREATE TABLE ~Media~ (~DiskId~ SHORT NOT NULL, ~LastSequence~ SHORT NOT NULL, ~D
 CREATE TABLE ~Registry~ (~Registry~ CHAR(72) NOT NULL, ~Root~ SHORT NOT NULL, ~Key~ CHAR(255) NOT NULL LOCALIZABLE, ~Name~ CHAR(255) LOCALIZABLE, ~Value~ CHAR(0) LOCALIZABLE, ~Component_~ CHAR(72) NOT NULL PRIMARY KEY ~Registry~)
 CREATE TABLE ~InstallExecuteSequence~ (~Action~ CHAR(72) NOT NULL, ~Condition~ CHAR(255), ~Sequence~ SHORT PRIMARY KEY ~Action~)
 CREATE TABLE ~Icon~ (~Name~ CHAR(72) NOT NULL, ~Data~ OBJECT NOT NULL PRIMARY KEY ~Name~)
+CREATE TABLE ~Shortcut~ (~Shortcut~ CHAR(72) NOT NULL, ~Directory_~ CHAR(72) NOT NULL, ~Name~ CHAR(128) NOT NULL LOCALIZABLE, ~Component_~ CHAR(72) NOT NULL, ~Target~ CHAR(72) NOT NULL, ~Arguments~ CHAR(255), ~Description~ CHAR(255) LOCALIZABLE, ~Hotkey~ SHORT, ~Icon_~ CHAR(72), ~IconIndex~ SHORT, ~ShowCmd~ SHORT, ~WkDir~ CHAR(72) PRIMARY KEY ~Shortcut~)
 '@
     foreach ($sql in $tables.Split([char]10)) { Invoke-InstallerSql ($sql.Trim().Replace([char]126,[char]96)) }
     Add-InstallerProperty 'ProductCode' $product
     Add-InstallerProperty 'ProductName' $name
     Add-InstallerProperty 'ProductLanguage' '1033'
-    Add-InstallerProperty 'Manufacturer' 'CodexQuota'
-    Add-InstallerProperty 'ProductVersion' '1.4.3'
+    Add-InstallerProperty 'Manufacturer' 'ChatGPT Quota'
+    Add-InstallerProperty 'ProductVersion' '1.5.0'
     Add-InstallerProperty 'ARPNOMODIFY' '1'
     Add-InstallerProperty 'ARPNOREPAIR' '1'
     Add-InstallerProperty 'ARPPRODUCTICON' 'Quota.ico'
     Add-InstallerProperty 'INSTALLLEVEL' '1'
-    Add-InstallerProperty 'SecureCustomProperties' 'INSTALLDIR;AUTOSTART'
+    Add-InstallerProperty 'SecureCustomProperties' 'INSTALLDIR;AUTOSTART;DESKTOPSHORTCUT'
     Add-InstallerRow 'Directory' 'Directory,DefaultDir' @('TARGETDIR','SourceDir')
     Add-InstallerRow 'Directory' 'Directory,Directory_Parent,DefaultDir' @('LocalAppDataFolder','TARGETDIR','.')
     Add-InstallerRow 'Directory' 'Directory,Directory_Parent,DefaultDir' @('INSTALLDIR','LocalAppDataFolder','CODEXQ~1|CodexQuota')
+    if (!$TestPackage) { Add-InstallerRow 'Directory' 'Directory,Directory_Parent,DefaultDir' @('DesktopFolder','TARGETDIR','.') }
     Add-InstallerRow 'Feature' 'Feature,Title,Display,Level,Attributes' @('Main',$name,1,1,0)
     Add-InstallerRow 'Component' 'Component,ComponentId,Directory_,Attributes,KeyPath' @('App',$component,'INSTALLDIR',0,'CodexQuota.exe')
     Add-InstallerRow 'Component' 'Component,ComponentId,Directory_,Attributes,Condition,KeyPath' @('Startup',$startup,'INSTALLDIR',4,'AUTOSTART = "1"','StartEntry')
-    foreach ($part in 'App','Startup') { Add-InstallerRow 'FeatureComponents' 'Feature_,Component_' @('Main',$part) }
+    # Registry key path (4) + transitive (64) so upgrades can add or remove the shortcut.
+    Add-InstallerRow 'Component' 'Component,ComponentId,Directory_,Attributes,Condition,KeyPath' @('DesktopLink',$desktop,'INSTALLDIR',68,'DESKTOPSHORTCUT = "1"','LinkSetting')
+    Add-InstallerRow 'Registry' 'Registry,Root,Key,Name,Value,Component_' @('LinkSetting',1,$settings,'DesktopShortcut','#1','DesktopLink')
+    Add-InstallerRow 'Shortcut' 'Shortcut,Directory_,Name,Component_,Target,WkDir' @('QuotaLink',$desktopFolder,'CODEXQ~1|CodexQuota','DesktopLink','[#CodexQuota.exe]','INSTALLDIR')
+    foreach ($part in 'App','Startup','DesktopLink') { Add-InstallerRow 'FeatureComponents' 'Feature_,Component_' @('Main',$part) }
     Add-InstallerRow 'File' 'File,Component_,FileName,FileSize,Attributes,Sequence' @('CodexQuota.exe','App','CODEXQ~1.EXE|CodexQuota.exe',[int]$exe.Length,16384,1)
     Add-InstallerRow 'Media' 'DiskId,LastSequence,Cabinet' @(1,1,'#payload.cab')
     $key='Software\Microsoft\Windows\CurrentVersion\Run'
@@ -102,11 +114,15 @@ CREATE TABLE ~Icon~ (~Name~ CHAR(72) NOT NULL, ~Data~ OBJECT NOT NULL PRIMARY KE
     Add-InstallerRow 'Registry' 'Registry,Root,Key,Name,Value,Component_' @('StartEntry',1,$key,$runName,'"[#CodexQuota.exe]"','Startup')
     Add-InstallerRow '_Streams' 'Name,Data' @('payload.cab',(Get-Item -LiteralPath $cab))
     Add-InstallerRow 'Icon' 'Name,Data' @('Quota.ico',(Get-Item -LiteralPath (Join-Path $build 'program.ico')))
-    $actions=@('CostInitialize','FileCost','CostFinalize','InstallValidate','InstallInitialize','ProcessComponents','UnpublishFeatures','RemoveRegistryValues','RemoveFiles','RemoveFolders','InstallFiles','WriteRegistryValues','RegisterUser','RegisterProduct','PublishFeatures','PublishProduct','InstallFinalize')
+    $actions=@('CostInitialize','FileCost','CostFinalize','InstallValidate','InstallInitialize','ProcessComponents','UnpublishFeatures','RemoveRegistryValues','RemoveShortcuts','RemoveFiles','RemoveFolders','InstallFiles','CreateShortcuts','WriteRegistryValues','RegisterUser','RegisterProduct','PublishFeatures','PublishProduct','InstallFinalize')
     $index=0
     foreach($action in $actions) {
         $index+=100
-        Add-InstallerRow 'InstallExecuteSequence' 'Action,Sequence' @($action,$index)
+        if ($action -eq 'RemoveShortcuts') {
+            Add-InstallerRow 'InstallExecuteSequence' 'Action,Condition,Sequence' @($action,'DESKTOPSHORTCUT <> "keep"',$index)
+        } else {
+            Add-InstallerRow 'InstallExecuteSequence' 'Action,Sequence' @($action,$index)
+        }
     }
     Invoke-InstallerMember $database 'Commit'
     [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($summary)

@@ -11,9 +11,9 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("CodexQuota 安装程序")]
-[assembly: AssemblyProduct("CodexQuota")]
-[assembly: AssemblyVersion("1.4.3.0")]
+[assembly: AssemblyTitle("ChatGPT Quota 安装程序")]
+[assembly: AssemblyProduct("ChatGPT Quota")]
+[assembly: AssemblyVersion("1.5.0.0")]
 
 namespace CodexQuotaSetup
 {
@@ -21,8 +21,10 @@ namespace CodexQuotaSetup
     {
         const string Product = "{15657FE8-F8CB-4C4E-B55B-C8B6A622D1CF}";
         const string AppComponent = "{CE0DD975-BFCE-4889-BDC6-97E959EB290F}";
-        const string Release = "1.4.3";
+        const string Release = "1.5.0";
+        const string DisplayName = "ChatGPT Quota";
         const string AppName = "CodexQuota.exe";
+        internal const string KeepLink = " DESKTOPSHORTCUT=keep";
         [DllImport("msi.dll",CharSet=CharSet.Unicode)] static extern int MsiQueryProductState(string product);
         [DllImport("msi.dll",CharSet=CharSet.Unicode)] static extern int MsiGetProductInfo(string product,string property,StringBuilder value,ref int length);
         [DllImport("msi.dll",CharSet=CharSet.Unicode)] static extern int MsiGetComponentPath(string product,string component,StringBuilder path,ref int length);
@@ -44,29 +46,72 @@ namespace CodexQuotaSetup
                 throw new IOException("无法定位已安装的程序。可先卸载，再重新安装。");
             return Path.GetDirectoryName(text.ToString());
         }
+
+        // Only read the target. Never resolve or launch a link during setup.
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,int count,IntPtr data,uint flags);
+        }
+        internal static bool TargetsWidget(string link,string dir)
+        {
+            object shortcut=null;
+            try {
+                shortcut=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)shortcut).Load(link,0);
+                var target=new StringBuilder(1024);
+                ((IShellLinkW)shortcut).GetPath(target,target.Capacity,IntPtr.Zero,4);
+                return String.Equals(target.ToString(),Path.Combine(dir,AppName),StringComparison.OrdinalIgnoreCase);
+            } catch(COMException) { return false; }
+              catch(IOException) { return false; }
+              catch(UnauthorizedAccessException) { return false; }
+            finally { if(shortcut!=null) Marshal.ReleaseComObject(shortcut); }
+        }
         readonly TextBox path = new TextBox();
-        readonly CheckBox startup = new CheckBox(), launch = new CheckBox();
-        readonly Button action = new Button(), cancel = new Button(), browse = new Button(), remove = new Button(), replace = new Button();
+        readonly ToolTip pathTip = new ToolTip();
+        readonly CheckBox startup = new CheckBox(), desktop = new CheckBox(), launch = new CheckBox();
+        readonly Button action = new Button(), cancel = new Button(), browse = new Button(), remove = new Button();
         readonly Color accent = Color.FromArgb(0,116,90);
         readonly Color muted = Color.FromArgb(86,99,112);
         readonly bool installed;
         readonly string actionName;
+        readonly string linkPath;
         readonly bool canInstall;
         readonly float scale;
         bool busy;
 
+        const int Edge=26, Wide=484, RightEdge=Wide-Edge;
         int Pixels(int x) { return (int)Math.Round(x*scale); }
+        int Horizontal(int x) { return x<=Wide/2 ? Pixels(x) : ClientSize.Width-Pixels(Wide-x); }
         T Add<T>(T c,string text,int x,int y,int width,int height,float fontSize=10,bool bold=false) where T:Control
         {
             c.Text=text;
             c.Font=new Font("Microsoft YaHei UI",fontSize,bold ? FontStyle.Bold : FontStyle.Regular);
-            c.SetBounds(Pixels(x),Pixels(y),Pixels(width),Pixels(height));
+            // Round the endpoints, so controls sharing an edge stay aligned at fractional DPI.
+            c.SetBounds(Horizontal(x),Pixels(y),Horizontal(x+width)-Horizontal(x),Pixels(height));
             Controls.Add(c);
             return c;
         }
         void Caption(string s,int x,int y,int w,int h,float size,bool bold,Color color)
         {
             Add(new Label {ForeColor=color,TextAlign=ContentAlignment.MiddleLeft,BackColor=Color.Transparent},s,x,y,w,h,size,bold);
+        }
+        void Note(string text,int y)
+        {
+            // Leave room for the label's built-in text padding.
+            var note=Add(new Label {ForeColor=muted,TextAlign=ContentAlignment.MiddleLeft},text,Edge,y,RightEdge-Edge,22,9);
+            note.Left-=Pixels(3);
+        }
+        void UpdatePathTip()
+        {
+            var flags=TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+            bool clipped=TextRenderer.MeasureText(path.Text,path.Font,Size.Empty,flags).Width>path.ClientSize.Width;
+            pathTip.SetToolTip(path,clipped ? path.Text : null);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if(disposing) pathTip.Dispose();
+            base.Dispose(disposing);
         }
         void Style(Button b, bool primary)
         {
@@ -76,12 +121,16 @@ namespace CodexQuotaSetup
             b.FlatAppearance.BorderColor=primary ? accent : Color.FromArgb(200,208,213);
             b.Cursor=Cursors.Hand;
         }
-        Setup(string version,string location)
+        Setup(string version,string location,string shortcutPath=null)
         {
             installed=version!=null;
+            linkPath=shortcutPath;
+            bool linkExists=File.Exists(linkPath);
+            bool hasShortcut=linkExists && installed && TargetsWidget(linkPath,location);
+            bool linkConflict=linkExists && !hasShortcut;
             bool upgrade=installed && new Version(version)<new Version(Release);
             canInstall=!installed || upgrade || version==Release;
-            actionName=!installed ? "安装" : upgrade ? "更新安装" : "重新安装";
+            actionName=!installed ? "安装" : upgrade ? "更新" : "重新安装";
             AutoScaleMode=AutoScaleMode.None;
             FormBorderStyle=FormBorderStyle.FixedDialog;
             StartPosition=FormStartPosition.CenterScreen;
@@ -90,14 +139,15 @@ namespace CodexQuotaSetup
             DoubleBuffered=true;
             BackColor=Color.White;
             ForeColor=Color.FromArgb(23,35,46);
-            Text="CodexQuota  ·  安装与卸载";
+            Text=DisplayName+"  ·  安装与卸载";
             using(var g=CreateGraphics()) scale=g.DpiX/96f;
-            ClientSize=new Size(Pixels(484),Pixels(348));
-            Caption("CodexQuota",80,20,364,34,15,true,ForeColor);
-            var license=Add(new LinkLabel {LinkColor=accent,LinkBehavior=LinkBehavior.HoverUnderline},
-                "GPL-3.0",399,32,72,26,9);
+            ClientSize=new Size(Pixels(Wide),Pixels(348));
+            Caption(DisplayName,79,20,300,34,15,true,ForeColor);
+            var license=Add(new LinkLabel {LinkColor=accent,LinkBehavior=LinkBehavior.HoverUnderline,TextAlign=ContentAlignment.TopRight},
+                "GPL-3.0",RightEdge-72,32,72,22,9);
+            license.Left+=Math.Max(5,Pixels(4)); // LinkLabel includes trailing text padding.
             license.LinkClicked+=delegate {
-                using(var dialog=new Form {Text="CodexQuota  ·  GPL-3.0",StartPosition=FormStartPosition.CenterParent,
+                using(var dialog=new Form {Text=DisplayName+"  ·  GPL-3.0",StartPosition=FormStartPosition.CenterParent,
                     ClientSize=new Size(Pixels(650),Pixels(440))})
                 using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("LICENSE"))
                 using(var reader=new StreamReader(stream)) {
@@ -106,47 +156,48 @@ namespace CodexQuotaSetup
                     dialog.ShowDialog(this);
                 }
             };
-            Caption("Codex 额度小组件   ·   "+Release+(upgrade ? "      已安装 "+version : installed ? "      已安装" : ""),81,54,390,22,9,false,muted);
-            Caption("安装位置",23,103,430,24,10,true,ForeColor);
-            Add(path,location,26,137,installed?432:344,29);
+            string versions=upgrade ? "v"+version+" → v"+Release : "v"+Release+(installed && canInstall ? "   已安装" : "");
+            Caption("任务栏额度小组件   ·   "+versions,81,54,380,22,9,false,muted);
+            Caption("安装位置",Edge-4,103,432,24,10,true,ForeColor);
+            Add(path,location,Edge,137,installed?RightEdge-Edge:344,29);
             path.AutoSize=false;
             path.Height=Pixels(29);
             path.ReadOnly=installed;
+            path.TextChanged+=delegate { UpdatePathTip(); };
+            UpdatePathTip();
             if (!installed) {
-                Add(browse,"浏览…",379,136,79,31,9);
+                Add(browse,"浏览…",RightEdge-79,136,79,31,9);
                 Style(browse,false);
                 browse.Click+=Browse;
-                Add(startup,"登录 Windows 时启动",26,184,425,24);
-                Add(launch,"安装后立即运行",26,214,425,24);
-                startup.Checked=launch.Checked=true;
-                Caption("仅为当前用户安装，使用本机 Codex 的登录状态。",24,248,440,24,9,false,muted);
-            } else {
-                Add(launch,"安装完成后运行小组件",26,183,425,24);
+                Add(startup,"开机自启",Edge,174,RightEdge-Edge,24);
+                startup.Checked=true;
+            }
+            if (canInstall) {
+                Add(desktop,linkConflict?"桌面已有同名快捷方式，将保留原文件":"创建桌面快捷方式",Edge,installed?182:201,RightEdge-Edge,24);
+                desktop.Enabled=!linkConflict;
+                desktop.Checked=hasShortcut;
+                Add(launch,upgrade?"更新后启动":"安装后启动",Edge,installed?213:228,RightEdge-Edge,24);
                 launch.Checked=true;
-                Caption(canInstall?"安装将保留刷新间隔和登录启动设置。":"已安装的版本更新，请使用对应版本的安装包。",24,215,440,25,9,false,muted);
-                Caption(canInstall?"小组件将自动退出。覆盖安装受限时将自动卸载并重装。":"卸载时会自动退出小组件。",24,245,442,26,9,false,muted);
+                Note(installed ? actionName+"时自动退出，保留原有设置。" :
+                        "仅为当前用户安装，沿用 ChatGPT 登录状态。",installed?247:254);
+            } else {
+                Note("已安装 v"+version+"，请使用对应版本的安装包。",189);
+                Note("卸载时会自动退出小组件。",220);
             }
-            if (upgrade) {
-                Add(replace,"卸载并更新",111,298,116,34);
-                Style(replace,false);
-                replace.Click+=Execute;
+            if (installed) {
+                Add(remove,"卸载",Edge,298,76,34);
+                Style(remove,false);
+                remove.ForeColor=Color.FromArgb(169,50,54);
+                remove.Click+=Execute;
             }
-            Add(remove,"卸载",25,298,76,34);
-            Style(remove,false);
-            remove.ForeColor=installed ? Color.FromArgb(169,50,54) : Color.Gray;
-            if(!installed) {
-                remove.BackColor=Color.FromArgb(242,244,246);
-                remove.FlatAppearance.BorderColor=remove.BackColor;
-            }
-            remove.Enabled=installed;
-            remove.Click+=Execute;
-            Add(cancel,"取消",246,298,94,34);
+            Add(cancel,"取消",RightEdge-(canInstall?212:94),298,94,34);
             Style(cancel,false);
             cancel.Click+=delegate {Close();};
-            Add(action,actionName,350,298,108,34,10,true);
-            Style(action,true);
-            action.Enabled=canInstall;
-            action.Click+=Execute;
+            if (canInstall) {
+                Add(action,actionName,RightEdge-108,298,108,34,10,true);
+                Style(action,true);
+                action.Click+=Execute;
+            }
             CancelButton=cancel;
             FormClosing+=delegate(object s,FormClosingEventArgs e){if(busy) e.Cancel=true;};
         }
@@ -155,14 +206,15 @@ namespace CodexQuotaSetup
         {
             base.OnPaint(e);
             var g=e.Graphics;
+            using (var rule=new SolidBrush(Color.FromArgb(226,231,235))) {
+                int width=ClientSize.Width-2*Pixels(Edge);
+                g.FillRectangle(rule,Pixels(Edge),Pixels(93),width,Pixels(1));
+                g.FillRectangle(rule,Pixels(Edge),Pixels(283),width,Pixels(1));
+            }
             g.ScaleTransform(scale,scale);
             g.SmoothingMode=SmoothingMode.AntiAlias;
             using (var symbol=SetupArt.Draw(Math.Max(24,Pixels(50)),true))
-                g.DrawImage(symbol,new Rectangle(22,22,50,50));
-            using (var pen=new Pen(Color.FromArgb(226,231,235),1)) {
-                g.DrawLine(pen,24,93,460,93);
-                g.DrawLine(pen,24,283,460,283);
-            }
+                g.DrawImage(symbol,new Rectangle(Edge-2,22,50,50));
         }
 
         void Browse(object sender,EventArgs e)
@@ -223,7 +275,8 @@ namespace CodexQuotaSetup
                 int status=MsiBeginTransaction("CodexQuota-"+Guid.NewGuid().ToString("N"),0,out handle,out evt);
                 if(status!=0) return status;
                 pending=true;
-                status=MsiConfigureProductEx(product,0,2,"REMOVE=ALL REBOOT=ReallySuppress");
+                status=MsiConfigureProductEx(product,0,2,"REMOVE=ALL REBOOT=ReallySuppress"+
+                    (options.EndsWith(KeepLink,StringComparison.Ordinal) ? KeepLink : ""));
                 if(status!=0) return status==3010 ? 1603 : status;
                 status=MsiInstallProduct(file,options+" REBOOT=ReallySuppress");
                 if(status!=0 && status!=3010) return status;
@@ -238,18 +291,17 @@ namespace CodexQuotaSetup
             }
         }
 
-        internal static int InstallPackage(string product,string file,string options,bool existing,bool clean)
+        internal static int InstallPackage(string product,string file,string options,bool existing)
         {
-            if(clean) return ReplaceProduct(product,file,options);
             int result=WindowsInstaller("/i \""+file+"\" "+options+
-                (existing ? " REINSTALL=ALL REINSTALLMODE=va" : ""));
+                (existing ? " REINSTALL=ALL REINSTALLMODE=vas" : ""));
             // Windows Installer can reject a recache from a different source directory.
             if(existing && result==1603 && MsiQueryProductState(product)==5)
                 return ReplaceProduct(product,file,options);
             return result;
         }
 
-        static int Install(string dir,bool start,bool upgrade,bool clean)
+        static int Install(string dir,bool start,bool upgrade,string linkOption)
         {
             string folder=Path.Combine(Path.GetTempPath(),"CodexQuota-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(folder);
@@ -260,8 +312,8 @@ namespace CodexQuotaSetup
                     if(source==null) throw new IOException("安装包不完整。");
                     source.CopyTo(output);
                 }
-                string options="INSTALLDIR=\""+dir+"\" AUTOSTART="+(start?"1":"0");
-                return InstallPackage(Product,file,options,upgrade,clean);
+                string options="INSTALLDIR=\""+dir+"\" AUTOSTART="+(start?"1":"0")+linkOption;
+                return InstallPackage(Product,file,options,upgrade);
             } finally {
                 try { File.Delete(file); Directory.Delete(folder,false); } catch(IOException) {} catch(UnauthorizedAccessException) {}
             }
@@ -343,11 +395,9 @@ namespace CodexQuotaSetup
         async void Execute(object sender,EventArgs e)
         {
             if(busy) return;
+            bool allowShortcut=desktop.Enabled;
             bool uninstall=sender==remove;
-            bool clean=sender==replace;
-            if(clean && MessageBox.Show(this,"将卸载旧版并在原目录安装新版，保留刷新间隔和登录启动设置。继续吗？","卸载并更新",
-                MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
-            if(uninstall && MessageBox.Show(this,"确认卸载 CodexQuota 额度小组件？\nCodex 桌面版和登录信息会保留。","卸载 CodexQuota",
+            if(uninstall && MessageBox.Show(this,"确定卸载 "+DisplayName+"？\nChatGPT 桌面版和登录信息会保留。","卸载 "+DisplayName,
                 MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
             try {
                 string dir=installed ? InstalledFolder() : ValidateDirectory(path.Text);
@@ -357,15 +407,18 @@ namespace CodexQuotaSetup
                     start=String.Equals(command,"\""+Path.Combine(dir,AppName)+"\"",StringComparison.OrdinalIgnoreCase);
                 }
                 bool launchAfter=launch.Checked;
+                // The user may have replaced the shortcut while the installer was open.
+                bool keep=File.Exists(linkPath) && (!installed || !TargetsWidget(linkPath,dir));
+                string linkOption=keep ? KeepLink : " DESKTOPSHORTCUT="+(desktop.Checked?"1":"0");
                 busy=true;
-                replace.Enabled=remove.Enabled=action.Enabled=cancel.Enabled=browse.Enabled=path.Enabled=startup.Enabled=launch.Enabled=false;
-                if (uninstall) remove.Text="卸载中…"; else if(clean) replace.Text="正在更新…"; else action.Text="正在安装…";
+                remove.Enabled=action.Enabled=cancel.Enabled=browse.Enabled=path.Enabled=startup.Enabled=desktop.Enabled=launch.Enabled=false;
+                if (uninstall) remove.Text="卸载中…"; else action.Text=actionName+"中…";
                 int status=await Task.Run(()=>ApplyChange(dir,installed,uninstall,launchAfter,()=>
-                    uninstall ? WindowsInstaller("/x "+Product) : Install(dir,start,installed,clean)));
-                string message=uninstall ? "CodexQuota 已卸载。" : "CodexQuota "+Release+" 已安装到 "+dir+"。";
+                    uninstall ? WindowsInstaller("/x "+Product+(keep?KeepLink:"")) : Install(dir,start,installed,linkOption)));
+                string message=uninstall ? DisplayName+" 已卸载。" : DisplayName+" "+Release+" 已安装到 "+dir+"。";
                 try {
                     SyncStartup(@"Software\Microsoft\Windows\CurrentVersion\Run","CodexQuotaTray",Path.Combine(dir,AppName),!uninstall && start);
-                } catch(Exception) { message+="\n未能同步登录启动设置，请在 Windows 启动应用中检查。"; }
+                } catch(Exception) { message+="\n未能同步开机自启设置，请在 Windows 启动应用中检查。"; }
                 if (status==3010) message+="\n请稍后重启 Windows 以完成操作。";
                 else if (!uninstall && launchAfter)
                     message+="\n\n小组件已启动，可在任务栏右下角查看额度。";
@@ -377,8 +430,7 @@ namespace CodexQuotaSetup
                 cancel.Enabled=browse.Enabled=path.Enabled=startup.Enabled=launch.Enabled=true;
                 action.Enabled=canInstall;
                 remove.Enabled=installed;
-                replace.Enabled=true;
-                replace.Text="卸载并更新";
+                desktop.Enabled=allowShortcut;
                 remove.Text="卸载";
                 action.Text=actionName;
                 MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
@@ -398,7 +450,7 @@ namespace CodexQuotaSetup
                     if (current!=null) Console.WriteLine("Detected directory: "+InstalledFolder());
                     return 0;
                 }
-                foreach(string state in new[]{null,"1.3.0",Release}) {
+                foreach(string state in new[]{null,"1.4.4",Release}) {
                     using (var f=new Setup(state,@"D:\CodexQuota")) {
                         f.CreateControl();
                         foreach(Control child in f.Controls) {var handle=child.Handle;}
@@ -417,8 +469,9 @@ namespace CodexQuotaSetup
                 }
                 bool owner;
                 using(var gate=new Mutex(true,@"Local\CodexQuota.Setup",out owner)) {
-                    if(!owner) {MessageBox.Show("已有一个安装程序正在运行。","CodexQuota");return 1;}
-                    using(var form=new Setup(version,dir)) Application.Run(form);
+                if(!owner) {MessageBox.Show("安装程序已在运行。",DisplayName);return 1;}
+                    string link=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),"CodexQuota.lnk");
+                    using(var form=new Setup(version,dir,link)) Application.Run(form);
                 }
 #endif
                 return 0;
@@ -426,7 +479,7 @@ namespace CodexQuotaSetup
 #if PREVIEW
                 Console.Error.WriteLine(error.Message);
 #else
-                MessageBox.Show(error.Message,"CodexQuota");
+                MessageBox.Show(error.Message,DisplayName);
 #endif
                 return 1;
             }

@@ -8,7 +8,8 @@ namespace CodexQuota
 {
     internal static class Updates
     {
-        const string Api = "https://api.github.com/repos/PatrickStarVv/CodexQuota/releases/latest";
+        // The repository ID survives a rename without following HTTP redirects.
+        const string Api = "https://api.github.com/repositories/1495769106/releases/latest";
         internal const string Page = "https://github.com/PatrickStarVv/CodexQuota/releases/latest";
         internal static readonly Version Current = typeof(Updates).Assembly.GetName().Version;
 
@@ -51,7 +52,7 @@ namespace CodexQuota
                 // The framework compiler targets the legacy CLR networking defaults.
                 ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
                 var request=(HttpWebRequest)WebRequest.Create(Api);
-                request.UserAgent="CodexQuota";
+                request.UserAgent="ChatGPTQuota";
                 request.Accept="application/vnd.github+json";
                 request.Timeout=request.ReadWriteTimeout=8000;
                 request.AllowAutoRedirect=false;

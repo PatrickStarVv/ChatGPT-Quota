@@ -62,7 +62,7 @@ namespace CodexQuotaSetup
             using(var bmp=Draw(size,setup))
             using(var stream=new MemoryStream())
             using(var outFile=new BinaryWriter(stream)) {
-                if(size>=64) bmp.Save(stream,ImageFormat.Png);
+                if(size>=64 || (!setup && size>32)) bmp.Save(stream,ImageFormat.Png);
                 else {
                     outFile.Write(40); outFile.Write(size); outFile.Write(size*2);
                     outFile.Write((short)1); outFile.Write((short)32); outFile.Write(new byte[24]);
@@ -73,9 +73,8 @@ namespace CodexQuotaSetup
                 return stream.ToArray();
             }
         }
-        static void Save(string path,bool setup)
+        static void Save(string path,bool setup,params int[] sizes)
         {
-            int[] sizes={16,20,24,32,40,48,64,128,256};
             var frames=new byte[sizes.Length][];
             using(var ico=new BinaryWriter(File.Create(path))) {
                 ico.Write((short)0);ico.Write((short)1);ico.Write((short)sizes.Length);
@@ -94,8 +93,11 @@ namespace CodexQuotaSetup
         public static int Main()
         {
             try {
-                Save(@"build\setup.ico",true);
-                Save(@"build\program.ico",false);
+                int[] sizes={16,20,24,32,40,48,64,128,256};
+                Save(@"build\setup.ico",true,sizes);
+                Save(@"build\widget.ico",false,sizes);
+                // Only the Windows installed-apps list needs a separate MSI icon.
+                Save(@"build\program.ico",false,16,32,48);
                 using (var preview=Draw(256,true)) preview.Save(@"build\setup-icon.png",ImageFormat.Png);
                 return 0;
             } catch(Exception e) {Console.Error.WriteLine(e.Message);return 1;}

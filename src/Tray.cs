@@ -5,8 +5,9 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.4.3.0")]
-[assembly: System.Reflection.AssemblyTitle("CodexQuota")]
+[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
+[assembly: System.Reflection.AssemblyTitle("ChatGPT Quota")]
+[assembly: System.Reflection.AssemblyProduct("ChatGPT Quota")]
 
 namespace CodexQuota
 {
@@ -20,7 +21,7 @@ namespace CodexQuota
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 if (!owner) {
-                    MessageBox.Show("Codex 额度已在运行，请查看任务栏右下角或隐藏图标区。", "Codex 额度");
+                    MessageBox.Show("小组件已在运行，请在右下角查看。", "ChatGPT 额度");
                     return;
                 }
                 using (var app = new Tray()) Application.Run(app);
@@ -38,7 +39,6 @@ namespace CodexQuota
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval=15000 };
         readonly Card card;
-        readonly ToolStripMenuItem reload;
         readonly ToolStripMenuItem startup;
         const string NowLabel = "Now";
         readonly ToolStripMenuItem checkNow;
@@ -80,19 +80,11 @@ namespace CodexQuota
                 try { card.BeginInvoke((Action)RequestExit); }
                 catch(InvalidOperationException) { }
             },null,Timeout.Infinite,true);
-            card.IntervalChanged+=delegate(int minutes) {
-                try { Registry.SetValue(SettingsKey,"RefreshMinutes",minutes,RegistryValueKind.DWord); }
-                catch (Exception) {
-                    MessageBox.Show("无法保存刷新间隔，本次运行仍将使用新间隔。","Codex 额度");
-                }
-                Check();
-            };
             menu.ShowImageMargin = false;
             menu.ShowCheckMargin = true;
-            reload = new ToolStripMenuItem("立即刷新",null,delegate { Refresh(); });
+            menu.Items.Add(IntervalMenu());
             checkNow = new ToolStripMenuItem(NowLabel,null,delegate { CheckForUpdates(true); });
-            startup = new ToolStripMenuItem("登录 Windows 时启动",null,ToggleStartup);
-            menu.Items.Add(reload);
+            startup = new ToolStripMenuItem("开机自启",null,ToggleStartup);
             var updates=new ToolStripMenuItem("检查更新");
             var choices=(ToolStripDropDownMenu)updates.DropDown;
             choices.ShowImageMargin=false;
@@ -108,25 +100,21 @@ namespace CodexQuota
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(startup);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("退出 Codex 额度",null,delegate { RequestExit(); });
-            menu.Opening += delegate {
-                startup.Checked=IsStartup();
-                reload.Enabled=!busy;
-            };
+            menu.Items.Add("退出小组件",null,delegate { RequestExit(); });
+            menu.Opening += delegate { card.Hide(); startup.Checked=IsStartup(); };
             tray.ContextMenuStrip=menu;
-            tray.MouseClick += delegate(object s,MouseEventArgs e) {
-                if (e.Button != MouseButtons.Left) return;
+            tray.MouseClick += delegate(object sender,MouseEventArgs e) {
+                if (e.Button!=MouseButtons.Left || exiting || closed) return;
                 if (card.Visible) { card.Hide(); return; }
                 anchor=Cursor.Position;
                 Check();
-                card.Present(data,busy,anchor);
+                card.Present(data,busy,anchor,tray.Text);
             };
-            UpdateDisplay();
-            tray.Visible=true;
             SystemEvents.UserPreferenceChanged+=OnThemeChanged;
             SystemEvents.DisplaySettingsChanged+=OnThemeChanged;
             timer.Tick += delegate { Check(); };
             Refresh();
+            tray.Visible=true;
         }
 
         static string LaunchCommand { get { return "\"" + Application.ExecutablePath + "\""; } }
@@ -144,7 +132,7 @@ namespace CodexQuota
                     if (IsStartup()) key.DeleteValue(StartupName,false);
                     else key.SetValue(StartupName,LaunchCommand);
                 }
-            } catch (Exception) { MessageBox.Show("无法更改登录启动项，请检查系统权限。","Codex 额度"); }
+            } catch (Exception) { MessageBox.Show("无法更改开机自启设置，请检查系统权限。","ChatGPT 额度"); }
         }
 
         void RequestExit()
@@ -161,6 +149,32 @@ namespace CodexQuota
 
         TimeSpan Period { get { return TimeSpan.FromMinutes(card.Minutes); } }
 
+        ToolStripMenuItem IntervalMenu()
+        {
+            var intervals=new ToolStripMenuItem("刷新间隔");
+            var list=(ToolStripDropDownMenu)intervals.DropDown;
+            list.ShowImageMargin=false;
+            list.ShowCheckMargin=true;
+            foreach(int minutes in Card.Choices) {
+                string label=minutes+" 分钟";
+                var choice=new ToolStripMenuItem((minutes<10 ? "  " : "")+label) {
+                    AccessibleName=label, Checked=card.Minutes==minutes
+                };
+                choice.Click+=delegate {
+                    if(minutes==card.Minutes) return;
+                    card.SetInterval(minutes);
+                    foreach(ToolStripMenuItem item in list.Items) item.Checked=item==choice;
+                    try { Registry.SetValue(SettingsKey,"RefreshMinutes",minutes,RegistryValueKind.DWord); }
+                    catch (Exception) {
+                        MessageBox.Show("无法保存刷新间隔，本次运行仍将使用新间隔。","ChatGPT 额度");
+                    }
+                    Check();
+                };
+                list.Items.Add(choice);
+            }
+            return intervals;
+        }
+
         void AddUpdateChoice(ToolStripDropDownMenu choices,string label,int days)
         {
             var item=new ToolStripMenuItem(label) { Checked=updateDays==days };
@@ -173,7 +187,7 @@ namespace CodexQuota
                 updateDays=days;
                 try { Registry.SetValue(SettingsKey,"UpdateCheckDays",days,RegistryValueKind.DWord); }
                 catch (Exception) {
-                    MessageBox.Show("无法保存自动检查更新的设置，本次运行仍将使用新设置。","CodexQuota");
+                    MessageBox.Show("无法保存自动检查更新的设置，本次运行仍将使用新设置。","ChatGPT Quota");
                 }
                 UpdateNotice();
                 CheckAutomaticUpdates();
@@ -186,7 +200,7 @@ namespace CodexQuota
             string notice=updateDays==0 ? null : availableVersion;
             if (card.UpdateVersion==notice) return;
             card.UpdateVersion=notice;
-            if (card.Visible) card.Present(data,busy,anchor);
+            if (card.Visible) card.Present(data,busy,anchor,tray.Text);
         }
 
         void CheckAutomaticUpdates()
@@ -201,7 +215,7 @@ namespace CodexQuota
             try {
                 using (Process.Start(new ProcessStartInfo(Updates.Page) { UseShellExecute=true })) {}
             } catch (Exception) {
-                MessageBox.Show("请在浏览器中打开\n"+Updates.Page,"CodexQuota");
+                MessageBox.Show("请在浏览器中打开\n"+Updates.Page,"ChatGPT Quota");
             }
         }
 
@@ -242,14 +256,14 @@ namespace CodexQuota
                 }
             }
             if (!manual) return;
-            const string title="CodexQuota · 检查更新";
-            if (latest==null) MessageBox.Show("暂时无法连接 GitHub 或读取版本信息，请稍后再试。",title);
-            else if (latest<=Updates.Current) MessageBox.Show("当前已是最新版本 v"+Updates.Current.ToString(3)+"。",title);
+            const string title="ChatGPT Quota · 检查更新";
+            if (latest==null) MessageBox.Show("检查更新失败，请稍后重试。",title);
+            else if (latest<=Updates.Current) MessageBox.Show("已是最新版本 v"+Updates.Current.ToString(3)+"。",title);
             else if (MessageBox.Show("发现新版本 v"+latest+"，要打开 GitHub 发布页吗？",title,
                         MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes) OpenReleases();
         }
 
-        void Check()
+        void Check(bool refreshed=false)
         {
             if (busy || closed || exiting) return;
             CheckAutomaticUpdates();
@@ -259,7 +273,11 @@ namespace CodexQuota
                 Refresh();
                 return;
             }
-            UpdateCountdown();
+            if (refreshed) UpdateDisplay();
+            else if (UpdateTip() && card.Visible) {
+                card.AccessibleName=tray.Text;
+                card.Invalidate();
+            }
             var delay=data.NextTick(now,Period-elapsed);
             timer.Interval=(int)Math.Max(100,Math.Ceiling(delay.TotalMilliseconds));
             timer.Start();
@@ -280,8 +298,7 @@ namespace CodexQuota
             data=result;
             busy=false;
             lastQuery=DateTimeOffset.Now;
-            UpdateDisplay();
-            Check();
+            Check(refreshed:true);
         }
 
         void OnThemeChanged(object sender,EventArgs e)
@@ -292,20 +309,17 @@ namespace CodexQuota
             }
         }
 
-        void UpdateCountdown()
+        bool UpdateTip()
         {
-            string tip=data==null ? "Codex · 查询中…" : data.Tip();
-            if (tip==tray.Text) return;
+            string tip=data==null ? "ChatGPT · 查询中…" : data.Tip();
+            if (tip==tray.Text) return false;
             tray.Text=tip;
-            if (card.Visible) {
-                card.AccessibleName=tip;
-                card.Invalidate();
-            }
+            return true;
         }
 
         void UpdateDisplay()
         {
-            UpdateCountdown();
+            UpdateTip();
             int n=data==null || data.Error!=null ? -1 : data.Remaining;
             bool light=Art.LightTaskbar();
             int pixels=Math.Max(16,SystemInformation.SmallIconSize.Width);
@@ -318,7 +332,7 @@ namespace CodexQuota
                 iconPixels=pixels;
                 if (old!=null) old.Dispose();
             }
-            if (card.Visible) card.Present(data,busy,anchor);
+            if (card.Visible) card.Present(data,busy,anchor,tray.Text);
         }
 
         protected override void Dispose(bool disposing)
