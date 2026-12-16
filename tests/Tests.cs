@@ -20,6 +20,22 @@ namespace CodexQuota
             return Snapshot.Parse(new JavaScriptSerializer().Deserialize<Response>(input));
         }
 
+        static string PlainTip(string tip)
+        {
+            return System.Text.RegularExpressions.Regex.Replace(tip,@"\p{Zs}+"," ").Replace(" （","（");
+        }
+
+        static void CheckTipAlignment(string tip,string duration)
+        {
+            string[] lines=tip.Split('\n');
+            Expect(lines.Length==3 && PlainTip(tip).Contains("周额度 18% "+duration+"（"),"native tooltip with "+duration);
+            foreach(char marker in new[]{'%', '（'}) {
+                int a=lines[1].IndexOf(marker), b=lines[2].IndexOf(marker);
+                float delta=Math.Abs(TipSpacing.Width(lines[1],a)-TipSpacing.Width(lines[2],b));
+                Expect(a>0 && b>0 && delta<=TipSpacing.Width(" ",1)/2+0.1f,"aligned "+marker+" for "+duration);
+            }
+        }
+
         static void CheckTipColumns(DateTimeOffset now)
         {
             var a=new QuotaWindow {windowDurationMins=300};
@@ -36,7 +52,7 @@ namespace CodexQuota
                 string tip=sample.Tip(now);
                 string expected="ChatGPT\n5小时 "+x+"% "+a.Countdown(now)+"（"+a.ResetLabel+"）"+
                                 "\n周额度 "+y+"% "+b.Countdown(now)+"（"+b.ResetLabel+"）";
-                if (tip.Length>63 || tip!=expected) throw new Exception("Missing tooltip fields: "+tip);
+                if (tip.Length>63 || PlainTip(tip)!=expected) throw new Exception("Missing tooltip fields: "+tip);
                 checkedTips++;
             }
             Expect(checkedTips==320,"dual tips keep both reset times within 63 characters for 320 combinations");
@@ -45,10 +61,10 @@ namespace CodexQuota
             b.resetsAt=now.AddDays(3).AddHours(4).ToUnixTimeSeconds();
             using(var icon=new NotifyIcon()) {
                 icon.Text=sample.Tip(now);
-                Expect(icon.Text.Contains("3d 4h（"),"native tooltip with single-digit hours");
+                CheckTipAlignment(icon.Text,"3d 4h");
                 b.resetsAt=now.AddDays(3).AddHours(17).ToUnixTimeSeconds();
                 icon.Text=sample.Tip(now);
-                Expect(icon.Text.Contains("3d 17h（"),"native tooltip with double-digit hours");
+                CheckTipAlignment(icon.Text,"3d 17h");
                 a.windowDurationMins=b.windowDurationMins=Int32.MaxValue;
                 icon.Text=sample.Tip(now);
                 Expect(icon.Text.Contains("69%") && icon.Text.Contains("18%"),"long native tooltip preserves both percentages");
@@ -108,6 +124,19 @@ namespace CodexQuota
 
         static void CheckTray(string dir)
         {
+            foreach(bool light in new[]{false,true}) {
+                var low=Art.Level(0,light);
+                var mid=Art.Level(20,light);
+                var high=Art.Level(50,light);
+                Expect(low.R>low.G && Math.Abs(low.G-low.B)<20 && mid.R>mid.G && mid.G>mid.B && high.G>high.R &&
+                       low!=mid && low!=Art.Level(-1,light),"red, amber, green and unavailable, light="+light);
+                for(int n=0;n<=100;n++) {
+                    var expected=n>=50 ? high : n>=20 ? mid : low;
+                    if (Art.Level(n,light)!=expected) throw new Exception("Incorrect colour for "+n);
+                }
+                Expect(Art.Level(19,light)!=Art.Level(20,light) && Art.Level(49,light)!=Art.Level(50,light),
+                       "thresholds at 20 and 50, light="+light);
+            }
             using (var tile=Art.Tile(93,20)) {
                 int top=20, bottom=0, left=20, right=0;
                 double ink=0;
@@ -120,30 +149,53 @@ namespace CodexQuota
                 }
                 Console.WriteLine("93 at 125%: {0} x {1} pixels, ink {2:F1}",right-left+1,bottom-top+1,ink);
             }
-            foreach (int size in new[]{16,20,24,32}) {
+            int[] sizes={16,20,24,28,32};
+            foreach (int size in sizes)
+            using (var full=Art.Tile(100,size)) {
+                int groups=0, top=size, bottom=-1;
+                bool previous=false;
+                for (int x=0;x<size;x++) {
+                    bool ink=false;
+                    for (int y=0;y<size;y++) {
+                        if (full.GetPixel(x,y).A<12) continue;
+                        ink=true;
+                        top=Math.Min(top,y); bottom=Math.Max(bottom,y);
+                    }
+                    if (ink && !previous) groups++;
+                    previous=ink;
+                }
+                Expect(groups==3 && (bottom-top+1)*3>=size*2,
+                       "100 has three distinct digits at "+size+" px, height "+(bottom-top+1));
+            }
+            foreach (int size in sizes)
+            foreach (bool light in new[]{false,true}) {
                 for (int n=-1;n<=100;n++) {
-                    using (var icon=Art.TrayIcon(n,false,size))
+                    using (var icon=Art.TrayIcon(n,light,size))
                     using (var bmp=new Bitmap(size,size))
                     using (var g=Graphics.FromImage(bmp)) {
                         g.Clear(Color.Black);
                         g.DrawIconUnstretched(icon,new Rectangle(0,0,size,size));
                         if (icon.Width!=size || icon.Height!=size || bmp.GetPixel(0,0).R!=0)
                             throw new Exception("Wrong tray dimensions or opaque backdrop");
-                        if (n!=95 && n!=100 && n!=25 && n!=5) continue;
-                        using(var tile=Art.Tile(n,size)) {
+                        if (n!=0 && n!=19 && n!=20 && n!=49 && n!=50 && n!=100) continue;
+                        using(var tile=Art.Tile(n,size,light)) {
                             int strokes=0;
                             for (int y=0;y<size;y++)
                                 for (int x=0;x<size;x++) {
                                     var c=tile.GetPixel(x,y);
                                     if (c.A>200) strokes++;
-                                    if (Math.Abs(c.A*c.R/255-bmp.GetPixel(x,y).R)>2)
+                                    var actual=bmp.GetPixel(x,y);
+                                    Color expected=Art.Level(n,light);
+                                    if (Math.Abs(c.A*expected.R/255-actual.R)>2 ||
+                                        Math.Abs(c.A*expected.G/255-actual.G)>2 ||
+                                        Math.Abs(c.A*expected.B/255-actual.B)>2)
                                         throw new Exception("Icon alpha changed");
                                 }
                             if (strokes<size/2) throw new Exception("Missing digit");
                         }
                     }
                 }
-                Console.WriteLine("OK  transparent tray icons 0-100 and edge alpha at "+size+" px");
+                Console.WriteLine("OK  transparent tray icons 0-100 and edge alpha at "+size+" px, light="+light);
             }
             using (var strip=new Bitmap(300,52))
             using (var g=Graphics.FromImage(strip)) {
@@ -195,9 +247,9 @@ namespace CodexQuota
             Expect(single.Windows[0].Reset.Value.UtcDateTime==new DateTime(2026,12,19,4,28,0,DateTimeKind.Utc),"reset seconds to local time");
             Expect(pair.Remaining==7 && pair.Windows.Length==2 && pair.Tip().Length<=63,"legacy pair, minimum and tooltip");
             Expect(pair.Windows[0].Label=="5小时" && pair.Windows[1].Label=="周额度" &&
-                   pair.Tip().Contains("5小时 18%") && pair.Tip().Contains("周额度 7%"),"short labels in the dual window view");
+                   PlainTip(pair.Tip()).Contains("5小时 18%") && PlainTip(pair.Tip()).Contains("周额度 7%"),"short labels in the dual window view");
             var fiveHours=new Snapshot {Windows=new[]{pair.Windows[0]}};
-            Expect(fiveHours.Tip().StartsWith("ChatGPT · 5小时 18%\n"),"five-hour tooltip");
+            Expect(fiveHours.Tip().StartsWith("ChatGPT\n5小时 18% "),"five-hour tooltip");
             Expect(new QuotaWindow{windowDurationMins=1440}.Label=="1天" &&
                    new QuotaWindow{windowDurationMins=4320}.Label=="3天","other whole days use the actual duration");
             Expect(new QuotaWindow{windowDurationMins=30}.Label=="30分钟" &&
@@ -206,7 +258,7 @@ namespace CodexQuota
             CheckTipColumns(target);
             var weekly=new QuotaWindow {usedPercent=1,windowDurationMins=10080,resetsAt=target.ToUnixTimeSeconds()};
             Expect(weekly.ResetLabel=="周六 12:28","weekday and time only");
-            Expect(weekly.ResetTip(target.AddDays(-5).AddHours(-6),false)=="Resets in 5d 6h · 周六 12:28","concise reset line");
+            Expect(weekly.ResetTip(target.AddDays(-5).AddHours(-6))=="5d 6h（周六 12:28）","concise reset line");
             Expect(weekly.Countdown(target.AddHours(-24))=="1d 0h","24 hour boundary");
             for (int minute=0;minute<60;minute++) {
                 var now=target.AddDays(-5).AddMinutes(-minute).AddSeconds(-59);
@@ -216,13 +268,13 @@ namespace CodexQuota
             Expect(weekly.Countdown(target.AddHours(-24).AddSeconds(1))=="23h 59m","under a day changes to hours and minutes");
             Expect(weekly.Countdown(target.AddMinutes(-1439))=="23h 59m","sub-day countdown");
             Expect(weekly.Countdown(target.AddMinutes(-59))=="59m","minutes only");
-            Expect(weekly.Countdown(target.AddSeconds(-58))=="<1m" && weekly.ResetTip(target,false)=="等待刷新","last minute and expired");
-            Expect(new QuotaWindow().ResetTip(target,false)=="重置时间未知","unknown reset");
+            Expect(weekly.Countdown(target.AddSeconds(-58))=="<1m" && weekly.ResetTip(target)=="等待刷新","last minute and expired");
+            Expect(new QuotaWindow().ResetTip(target)=="重置时间未知","unknown reset");
             var demo=new Snapshot {Windows=new[]{weekly}};
-            Expect(demo.Tip(target.AddDays(-2)).StartsWith("ChatGPT · 周额度 99%\n"),"weekly tooltip displays the actual remaining percentage");
-            Expect(demo.Tip(target.AddHours(-48)).EndsWith("Resets in 2d 0h · 周六 12:28") && demo.Tip(target.AddHours(-36)).Contains("1d 12h"),"tooltip changes without requery");
+            Expect(demo.Tip(target.AddDays(-2))=="ChatGPT\n周额度 99% 2d 0h（周六 12:28）","weekly tooltip uses the same row format");
+            Expect(demo.Tip(target.AddHours(-36)).Contains("1d 12h（周六 12:28）"),"tooltip changes without requery");
             var screenshotTime=target.AddDays(-5).AddMinutes(-36);
-            Expect(demo.Tip(screenshotTime).EndsWith("Resets in 5d 0h · 周六 12:28"),"zero hours retained without minutes in tooltip");
+            Expect(demo.Tip(screenshotTime).EndsWith("5d 0h（周六 12:28）"),"zero hours retained without minutes in tooltip");
             var period=TimeSpan.FromMinutes(5);
             Expect(demo.NextTick(screenshotTime,period)==period,"weekly countdown sleeps until next query");
             var slowPeriod=TimeSpan.FromMinutes(30);
@@ -236,13 +288,13 @@ namespace CodexQuota
             var both=new Snapshot {Windows=new[]{shortWindow,weekly}};
             Expect(both.NextTick(target.AddHours(-124).AddSeconds(-15),slowPeriod)==TimeSpan.FromMilliseconds(15001),"nearest of two countdown changes");
             string tip=both.Tip(target.AddHours(-124));
-            Expect(tip.Length<=63 && tip.Contains("4h（") && tip.Contains("5d 4h（"),"both countdowns fit Windows tooltip");
+            Expect(tip.Length<=63 && PlainTip(tip).Contains("100% 4h（") && PlainTip(tip).Contains("5d 4h（"),"both countdowns fit Windows tooltip");
             shortWindow.resetsAt=screenshotTime.AddMinutes(45).ToUnixTimeSeconds();
-            Expect(both.Tip(screenshotTime).Contains("5d 0h") && both.Tip(screenshotTime).Contains("45m"),"compact tooltip preserves zero hours");
+            Expect(PlainTip(both.Tip(screenshotTime)).Contains("5d 0h") && both.Tip(screenshotTime).Contains("45m"),"compact tooltip preserves zero hours");
             shortWindow.windowDurationMins=10001;
             shortWindow.resetsAt=screenshotTime.AddHours(23).AddMinutes(58).ToUnixTimeSeconds();
             tip=both.Tip(screenshotTime);
-            Expect(tip.Length<=63 && tip.Contains("23h 58m") && tip.Contains("5d 0h"),"long labels keep both countdowns");
+            Expect(tip.Length<=63 && PlainTip(tip).Contains("23h 58m") && PlainTip(tip).Contains("5d 0h"),"long labels keep both countdowns");
             Expect(Decode(@"{""rateLimits"":{""primary"":{""usedPercent"":null}}}").Error!=null,"unknown usage");
             Expect(Decode(@"{""rateLimitsByLimitId"":{""other"":{""primary"":{""usedPercent"":35}}}}").Error!=null,"unrelated bucket");
             Expect(new QuotaWindow{usedPercent=107}.Remaining==0 && new QuotaWindow{usedPercent=-5}.Remaining==100,"clamp");
