@@ -20,6 +20,46 @@ namespace CodexQuota
             return Snapshot.Parse(new JavaScriptSerializer().Deserialize<Response>(input));
         }
 
+        static void CheckTipColumns(DateTimeOffset now)
+        {
+            var a=new QuotaWindow {windowDurationMins=300};
+            var b=new QuotaWindow {windowDurationMins=10080};
+            var sample=new Snapshot {Windows=new[]{a,b}};
+            int checkedTips=0;
+            foreach (int x in new[]{0,9,69,100})
+            foreach (int y in new[]{0,9,18,100})
+            foreach (int shortMinutes in new[]{0,5,60,159,299})
+            foreach (int weekMinutes in new[]{15,1439,4570,10079}) {
+                a.usedPercent=100-x; b.usedPercent=100-y;
+                a.resetsAt=now.AddMinutes(shortMinutes).AddSeconds(30).ToUnixTimeSeconds();
+                b.resetsAt=now.AddMinutes(weekMinutes).AddSeconds(30).ToUnixTimeSeconds();
+                string tip=sample.Tip(now);
+                string expected="ChatGPT\n5小时 "+x+"% "+a.Countdown(now)+"（"+a.ResetLabel+"）"+
+                                "\n周额度 "+y+"% "+b.Countdown(now)+"（"+b.ResetLabel+"）";
+                if (tip.Length>63 || tip!=expected) throw new Exception("Missing tooltip fields: "+tip);
+                checkedTips++;
+            }
+            Expect(checkedTips==320,"dual tips keep both reset times within 63 characters for 320 combinations");
+            a.usedPercent=31; b.usedPercent=82;
+            a.resetsAt=now.AddMinutes(159).ToUnixTimeSeconds();
+            b.resetsAt=now.AddDays(3).AddHours(4).ToUnixTimeSeconds();
+            using(var icon=new NotifyIcon()) {
+                icon.Text=sample.Tip(now);
+                Expect(icon.Text.Contains("3d 4h（"),"native tooltip with single-digit hours");
+                b.resetsAt=now.AddDays(3).AddHours(17).ToUnixTimeSeconds();
+                icon.Text=sample.Tip(now);
+                Expect(icon.Text.Contains("3d 17h（"),"native tooltip with double-digit hours");
+                a.windowDurationMins=b.windowDurationMins=Int32.MaxValue;
+                icon.Text=sample.Tip(now);
+                Expect(icon.Text.Contains("69%") && icon.Text.Contains("18%"),"long native tooltip preserves both percentages");
+                icon.Text=new Snapshot {Error=new string('x',100)}.Tip(now);
+                Expect(icon.Text.StartsWith("ChatGPT"),"long error fits native tooltip");
+            }
+            a.windowDurationMins=300; b.windowDurationMins=10080;
+            a.resetsAt=null;
+            Expect(sample.Tip(now).Contains("重置时间未知") && sample.Tip(now).Contains(b.ResetLabel),"missing reset does not hide the other window");
+        }
+
         static void CheckCancellation()
         {
             Expect(Query.Read(new CancellationToken(true)).Error=="查询已取消","cancel before client startup");
@@ -64,12 +104,6 @@ namespace CodexQuota
             }
             Expect(!Updates.Due(0,42,0) && !Updates.Due(last,last-1,0) && !Updates.Due(last,last+30*86400L,0),
                    "skip all automatic checks when disabled");
-        }
-
-        static void MakeIcon(string file)
-        {
-            using (var output=File.Create(file))
-            using (var icon=Art.TrayIcon(95,true,64)) icon.Save(output);
         }
 
         static void CheckTray(string dir)
@@ -163,12 +197,13 @@ namespace CodexQuota
             Expect(pair.Windows[0].Label=="5小时" && pair.Windows[1].Label=="周额度" &&
                    pair.Tip().Contains("5小时 18%") && pair.Tip().Contains("周额度 7%"),"short labels in the dual window view");
             var fiveHours=new Snapshot {Windows=new[]{pair.Windows[0]}};
-            Expect(fiveHours.Tip().StartsWith("Codex · 5小时 18%\n"),"five-hour tooltip");
+            Expect(fiveHours.Tip().StartsWith("ChatGPT · 5小时 18%\n"),"five-hour tooltip");
             Expect(new QuotaWindow{windowDurationMins=1440}.Label=="1天" &&
                    new QuotaWindow{windowDurationMins=4320}.Label=="3天","other whole days use the actual duration");
             Expect(new QuotaWindow{windowDurationMins=30}.Label=="30分钟" &&
                    new QuotaWindow().Label=="本期额度","short and unknown window labels");
             var target=new DateTimeOffset(new DateTime(2026,12,19,12,28,0,DateTimeKind.Local));
+            CheckTipColumns(target);
             var weekly=new QuotaWindow {usedPercent=1,windowDurationMins=10080,resetsAt=target.ToUnixTimeSeconds()};
             Expect(weekly.ResetLabel=="周六 12:28","weekday and time only");
             Expect(weekly.ResetTip(target.AddDays(-5).AddHours(-6),false)=="Resets in 5d 6h · 周六 12:28","concise reset line");
@@ -181,23 +216,27 @@ namespace CodexQuota
             Expect(weekly.Countdown(target.AddHours(-24).AddSeconds(1))=="23h 59m","under a day changes to hours and minutes");
             Expect(weekly.Countdown(target.AddMinutes(-1439))=="23h 59m","sub-day countdown");
             Expect(weekly.Countdown(target.AddMinutes(-59))=="59m","minutes only");
-            Expect(weekly.Countdown(target.AddSeconds(-58))=="<1m" && weekly.ResetTip(target,false)=="等待更新","last minute and expired");
+            Expect(weekly.Countdown(target.AddSeconds(-58))=="<1m" && weekly.ResetTip(target,false)=="等待刷新","last minute and expired");
             Expect(new QuotaWindow().ResetTip(target,false)=="重置时间未知","unknown reset");
             var demo=new Snapshot {Windows=new[]{weekly}};
-            Expect(demo.Tip(target.AddDays(-2)).StartsWith("Codex · 周额度 99%\n"),"weekly tooltip displays the actual remaining percentage");
+            Expect(demo.Tip(target.AddDays(-2)).StartsWith("ChatGPT · 周额度 99%\n"),"weekly tooltip displays the actual remaining percentage");
             Expect(demo.Tip(target.AddHours(-48)).EndsWith("Resets in 2d 0h · 周六 12:28") && demo.Tip(target.AddHours(-36)).Contains("1d 12h"),"tooltip changes without requery");
             var screenshotTime=target.AddDays(-5).AddMinutes(-36);
             Expect(demo.Tip(screenshotTime).EndsWith("Resets in 5d 0h · 周六 12:28"),"zero hours retained without minutes in tooltip");
             var period=TimeSpan.FromMinutes(5);
-            Expect(demo.NextTick(screenshotTime,period)==TimeSpan.FromMinutes(1),"skip redundant countdown ticks");
+            Expect(demo.NextTick(screenshotTime,period)==period,"weekly countdown sleeps until next query");
+            var slowPeriod=TimeSpan.FromMinutes(30);
+            Expect(demo.NextTick(screenshotTime,slowPeriod)==slowPeriod,"no per-minute wakeup on long intervals");
+            Expect(new Snapshot{Error="offline"}.NextTick(screenshotTime,slowPeriod)==slowPeriod,"offline waits for scheduled query");
             Expect(demo.NextTick(screenshotTime,TimeSpan.FromSeconds(10))==TimeSpan.FromSeconds(10),"refresh deadline comes first");
             Expect(demo.NextTick(target.AddDays(-5).AddSeconds(-9),period)==TimeSpan.FromMilliseconds(9001),"tick just after hour boundary");
             Expect(demo.NextTick(target.AddMinutes(-3).AddSeconds(-4),period)==TimeSpan.FromMilliseconds(4001),"tick just after minute boundary");
             Expect(demo.NextTick(target.AddSeconds(-2),period)==TimeSpan.FromSeconds(2),"tick at reset");
             var shortWindow=new QuotaWindow {usedPercent=0,windowDurationMins=300,resetsAt=target.AddHours(-120).ToUnixTimeSeconds()};
             var both=new Snapshot {Windows=new[]{shortWindow,weekly}};
+            Expect(both.NextTick(target.AddHours(-124).AddSeconds(-15),slowPeriod)==TimeSpan.FromMilliseconds(15001),"nearest of two countdown changes");
             string tip=both.Tip(target.AddHours(-124));
-            Expect(tip.Length<=63 && tip.Contains("4h ·") && tip.Contains("5d 4h"),"both countdowns fit Windows tooltip");
+            Expect(tip.Length<=63 && tip.Contains("4h（") && tip.Contains("5d 4h（"),"both countdowns fit Windows tooltip");
             shortWindow.resetsAt=screenshotTime.AddMinutes(45).ToUnixTimeSeconds();
             Expect(both.Tip(screenshotTime).Contains("5d 0h") && both.Tip(screenshotTime).Contains("45m"),"compact tooltip preserves zero hours");
             shortWindow.windowDurationMins=10001;
@@ -211,17 +250,21 @@ namespace CodexQuota
             reset.Windows[0].resetsAt=DateTimeOffset.Now.AddSeconds(60).ToUnixTimeSeconds();
             Expect(!reset.Expired(DateTime.Now) && reset.Expired(DateTime.Now.AddSeconds(65)),"refresh on reset");
             foreach (float dpi in new [] {1f,1.25f,1.5f,2f}) {
-                int clicked=0, interval=0;
+                int clicked=0;
                 using(var panel=new Card(delegate { clicked++; }, -1)) {
-                    panel.IntervalChanged+=delegate(int m) { interval=m; };
                     panel.Configure(single,false,true,dpi);
                     Expect(panel.Minutes==5,"default interval");
-                    foreach (var m in Card.Choices) {
-                        panel.ClickAt(new Point((int)(146*dpi),(int)(184*dpi)));
-                        panel.ClickAt(new Point((int)(142*dpi),(int)((20+25*Array.IndexOf(Card.Choices,m))*dpi)));
-                        if(panel.Minutes!=m || interval!=m) throw new Exception("interval choice failed");
+                    var initialBounds=panel.Bounds;
+                    int footer=panel.Height-(int)(26*dpi);
+                    foreach(var m in Card.Choices) {
+                        panel.SetInterval(m);
+                        panel.ClickAt(new Point((int)(146*dpi),footer));
+                        if(panel.Minutes!=m || panel.Bounds!=initialBounds || clicked!=0)
+                            throw new Exception("interval indicator must be read-only");
                     }
-                    panel.ClickAt(new Point((int)(250*dpi),(int)(184*dpi)));
+                    panel.SetInterval(99);
+                    Expect(panel.Minutes==30,"ignore invalid interval at "+dpi);
+                    panel.ClickAt(new Point((int)(250*dpi),footer));
                     Expect(clicked==1,"all intervals and manual refresh at "+dpi);
                     int updates=0;
                     panel.UpdateClicked+=delegate { updates++; };
@@ -234,8 +277,7 @@ namespace CodexQuota
                         var link=new Point((int)(146*dpi),panel.Height-(int)(80*dpi));
                         panel.ClickAt(link);
                         panel.ClickAt(new Point(link.X,panel.Height-(int)(26*dpi)));
-                        panel.ClickAt(link); // The open interval menu covers the link.
-                        if (updates!=before+1 || panel.Height!=height+40*dpi) throw new Exception("update link or menu overlap");
+                        if (updates!=before+1 || panel.Height!=height+40*dpi) throw new Exception("update link or menu dismissal");
                         panel.UpdateVersion=null;
                         panel.Configure(snap,false,true,dpi);
                         panel.ClickAt(new Point((int)(60*dpi),link.Y));
@@ -282,7 +324,6 @@ namespace CodexQuota
                 }
                 img.Save(args[0],ImageFormat.Png);
             }
-            MakeIcon(args[1]);
             return 0;
         }
     }

@@ -36,23 +36,48 @@ namespace CodexQuotaSetup
             if (!ok) throw new Exception(label);
             Console.WriteLine("OK  "+label);
         }
+        static void CheckShortcut(bool expected)
+        {
+            // The test MSI redirects shortcuts into its private install directory.
+            string path=Path.Combine(Dir,"CodexQuota.lnk");
+            Check(File.Exists(path)==expected,"shortcut "+(expected?"present":"absent"));
+            if(!expected) return;
+            Check(Setup.TargetsWidget(path,Dir) && !Setup.TargetsWidget(path,Path.Combine(Dir,"Other")),
+                  "detect existing widget shortcut and reject other targets");
+            dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            dynamic link=shell.CreateShortcut(path);
+            Check(String.Equals((string)link.TargetPath,FileName,StringComparison.OrdinalIgnoreCase)
+                && String.IsNullOrEmpty((string)link.Arguments),"shortcut opens the installed widget");
+            string icon=link.IconLocation;
+            Check(String.IsNullOrEmpty(icon) || icon==",0" || icon==FileName+",0","shortcut uses the executable icon");
+            using(var appIcon=System.Drawing.Icon.ExtractAssociatedIcon(FileName))
+            using(var bitmap=appIcon.ToBitmap()) {
+                var color=bitmap.GetPixel(bitmap.Width/2,bitmap.Height*3/4);
+                Check(color.A>200 && color.G>color.R+50 && color.B>color.R+50,"installed gauge icon available");
+            }
+        }
+        [STAThread]
         static int Main(string[] args)
         {
             try {
                 if (args.Length!=2 || Directory.Exists(Dir)) throw new Exception("Expected two test packages and a fresh test directory");
                 string opt="INSTALLDIR=\""+Dir+"\" AUTOSTART=1";
+                string withLink=opt+" DESKTOPSHORTCUT=1";
+                string withoutLink=opt+" DESKTOPSHORTCUT=0";
                 Check(Msi("/i \""+args[0]+"\" "+opt)==0,"install legacy test package");
                 bool installed=true;
                 try {
+                    CheckShortcut(false);
                     using(var old=Process.Start(new ProcessStartInfo(FileName){UseShellExecute=false,CreateNoWindow=true})) {
                         Check(!old.WaitForExit(300),"legacy test process running");
                         Setup.ApplyChange(Dir,true,false,true,delegate {
                             Check(old.HasExited,"previous instance exited before MSI");
-                            return Setup.InstallPackage(Product,args[1],opt,true,false);
+                            return Setup.InstallPackage(Product,args[1],withLink,true);
                         });
                     }
                     int fresh=Find();
                     Check(fresh!=0,"widget restarted after upgrade");
+                    CheckShortcut(true);
                     using(var signal=EventWaitHandle.OpenExisting(@"Local\CodexQuota.Exit."+fresh)) {
                         Check(signal!=null,"new version listening for exit");
                     }
@@ -73,7 +98,10 @@ namespace CodexQuotaSetup
                         });
                     } catch(IOException) {rolledBack=true;}
                     Check(rolledBack && File.Exists(FileName) && Find()!=0,"missing update rejected before removal");
-                    Setup.ApplyChange(Dir,true,false,true,delegate {return Setup.InstallPackage(Product,args[1],opt,true,true);});
+                    Setup.ApplyChange(Dir,true,false,true,delegate {return Setup.InstallPackage(Product,args[1],withoutLink,true);});
+                    CheckShortcut(false);
+                    Setup.ApplyChange(Dir,true,false,true,delegate {return Setup.ReplaceProduct(Product,args[1],withLink);});
+                    CheckShortcut(true);
                     using(var testKey=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\CodexQuotaPackageTest")) {
                         Setup.SyncStartup(@"Software\CodexQuotaPackageTest","CodexQuotaTrayPackageTest",FileName,true);
                         Check((string)testKey.GetValue("CodexQuotaTrayPackageTest")=="\""+FileName+"\"","startup setting preserved");
@@ -88,6 +116,18 @@ namespace CodexQuotaSetup
                     Setup.ApplyChange(Dir,true,true,true,delegate {return Msi("/x "+Product);});
                     installed=false;
                     Check(Find()==0 && !Directory.Exists(Dir),"uninstall removes test widget and never relaunches");
+                    CheckShortcut(false);
+                    Check(Setup.InstallPackage(Product,args[1],withLink,false)==0,"fresh install with desktop shortcut");
+                    installed=true;
+                    CheckShortcut(true);
+                    string replaced=Path.Combine(Dir,"CodexQuota.lnk");
+                    File.WriteAllText(replaced,"unrelated");
+                    Check(!Setup.TargetsWidget(replaced,Dir),"unrelated link detected");
+                    Check(Msi("/x "+Product+Setup.KeepLink)==0,"remove product with replaced shortcut");
+                    installed=false;
+                    Check(File.ReadAllText(replaced)=="unrelated","unrelated shortcut preserved");
+                    File.Delete(replaced);
+                    Directory.Delete(Dir,false);
                 } finally {
                     if (installed) Setup.ApplyChange(Dir,true,true,false,delegate {return Msi("/x "+Product);});
                     Microsoft.Win32.Registry.CurrentUser.DeleteSubKey(@"Software\CodexQuotaPackageTest",false);

@@ -32,7 +32,7 @@ try {
     $tray=(Get-Content -Raw -Encoding UTF8 -LiteralPath .\Tray.cs).Replace('Local\CodexQuotaTray.v1','Local\CodexQuotaTray.UpdateTest').Replace('tray.Visible=true;', 'tray.Visible=false;').Replace('Query.Read(token)', 'new Snapshot { Error="Test" }')
     if($tray.Contains('Query.Read(') -or !$tray.Contains('new Snapshot { Error="Test" }') -or $tray.Contains('tray.Visible=true;') -or !$tray.Contains('Local\CodexQuotaTray.UpdateTest')) {throw 'Test isolation failure'}
     Set-Content -LiteralPath $source -Encoding UTF8 -Value $tray
-    & $compiler /target:winexe "/out:$exe" @compilerArgs $source /define:NO_UPDATE_CHECK Quota.cs Display.cs Updates.cs
+    & $compiler /target:winexe /win32icon:build\widget.ico "/out:$exe" @compilerArgs $source /define:NO_UPDATE_CHECK Quota.cs Display.cs Updates.cs
     if ($LASTEXITCODE) { throw 'Tray build failed' }
     Set-Content -LiteralPath $testPackage -Encoding UTF8 -Value $pkg
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPackage -TestPackage
