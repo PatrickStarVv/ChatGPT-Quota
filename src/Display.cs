@@ -11,12 +11,13 @@ namespace CodexQuota
 {
     internal static class Art
     {
-        public static Color Level(int n)
+        // Share the same thresholds between the taskbar, percentages and bars.
+        public static Color Level(int n, bool light)
         {
-            if (n < 0) return Color.FromArgb(181, 191, 205);
-            if (n <= 10) return Color.FromArgb(255, 118, 110);
-            if (n <= 25) return Color.FromArgb(255, 194, 79);
-            return Color.FromArgb(76, 225, 176);
+            if (n < 0) return light ? Color.FromArgb(83,91,104) : Color.FromArgb(181,191,205);
+            if (n < 20) return light ? Color.FromArgb(176,29,32) : Color.FromArgb(255,133,127);
+            if (n < 50) return light ? Color.FromArgb(140,78,0) : Color.FromArgb(255,202,100);
+            return light ? Color.FromArgb(23,101,78) : Color.FromArgb(122,214,178);
         }
 
         public static void Box(Graphics g, Color color, float x, float y, float w, float h, float r)
@@ -42,23 +43,14 @@ namespace CodexQuota
             } catch (Exception) { return false; }
         }
 
-        // Match the clock's foreground. Keep the status colours for low quota only.
-        static Color DigitColor(int n, bool light)
-        {
-            if (n < 0) return light ? Color.FromArgb(83,91,104) : Level(n);
-            if (n <= 10) return light ? Color.FromArgb(176,29,32) : Color.FromArgb(255,133,127);
-            if (n <= 25) return light ? Color.FromArgb(140,78,0) : Color.FromArgb(255,202,100);
-            return light ? Color.FromArgb(23,25,29) : Color.White;
-        }
-
         // Rasterize with the font's native hinting. Move the result only by whole
         // pixels; a fractional offset or resampling makes tiny strokes fuzzy.
         public static Bitmap Tile(int n, int size, bool light=false)
         {
             var result=new Bitmap(size,size,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            Color color=DigitColor(n,light);
+            Color color=Level(n,light);
             string label=n<0 ? "–" : n.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            int em=(int)Math.Round(size*(n==100 ? .70 : .90),MidpointRounding.AwayFromZero);
+            int em=n==100 ? size : (int)Math.Round(size*.90,MidpointRounding.AwayFromZero);
             using (var mask=new Bitmap(size*2,size*2))
             using (var format=StringFormat.GenericTypographic) {
                 int left, right, top, bottom;
@@ -66,10 +58,21 @@ namespace CodexQuota
                     using (var g=Graphics.FromImage(mask))
                     using (var font=new Font("Segoe UI Semibold",em,FontStyle.Regular,GraphicsUnit.Pixel)) {
                         g.Clear(Color.Black);
-                        // Increase the glyph height before hinting, keeping the same digit spacing.
-                        g.ScaleTransform(1f,1.11f);
                         g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
-                        g.DrawString(label,font,Brushes.White,size/4,size/4,format);
+                        if (n==100) {
+                            // Narrow the glyphs before rasterization. Place both zeros on
+                            // whole pixels so the strokes stay separated in a 20 px icon.
+                            const float widthScale=.65f;
+                            float firstZero=(float)Math.Ceiling(em*.25);
+                            float secondZero=firstZero+(float)Math.Ceiling(em*.40);
+                            g.ScaleTransform(widthScale,1f);
+                            g.DrawString("1",font,Brushes.White,0,size/4,format);
+                            g.DrawString("0",font,Brushes.White,firstZero/widthScale,size/4,format);
+                            g.DrawString("0",font,Brushes.White,secondZero/widthScale,size/4,format);
+                        } else {
+                            g.ScaleTransform(1f,1.11f);
+                            g.DrawString(label,font,Brushes.White,size/4,size/4,format);
+                        }
                     }
                     left=top=size*2;
                     right=bottom=-1;
@@ -80,7 +83,7 @@ namespace CodexQuota
                             right=Math.Max(x,right); bottom=Math.Max(y,bottom);
                         }
                     em--;
-                } while (right-left+1>size && em>=6);
+                } while ((right-left+1>size || bottom-top+1>size) && em>=6);
                 int dx=(size-(right-left+1))/2, dy=(size-(bottom-top+1)+1)/2;
                 for (int y=top;y<=bottom;y++)
                     for (int x=left;x<=right;x++) {
@@ -253,7 +256,7 @@ namespace CodexQuota
             Color sub=dark ? Color.FromArgb(174,184,194) : Color.FromArgb(90,102,116);
             Color line=dark ? Color.FromArgb(62,68,77) : Color.FromArgb(224,229,234);
             Color soft=dark ? Color.FromArgb(49,55,65) : Color.FromArgb(239,243,246);
-            Color accent=dark ? Art.Level(90) : Color.FromArgb(0,141,104);
+            Color accent=dark ? Color.FromArgb(76,225,176) : Color.FromArgb(0,141,104);
             g.Clear(dark ? Color.FromArgb(31,35,42) : Color.White);
             Art.Box(g,fg,20,17,25,25,7);
             using (var pen=new Pen(dark ? Color.FromArgb(31,35,42) : Color.White,1.8f)) {
@@ -275,12 +278,12 @@ namespace CodexQuota
                 var now=DateTimeOffset.Now;
                 foreach (var w in data.Windows) {
                     int n=w.Remaining;
-                    Color bar=n>25 ? accent : dark ? Art.Level(n) : n>10 ? Color.FromArgb(205,126,0) : Color.FromArgb(207,62,51);
+                    Color bar=Art.Level(n,!dark);
                     string label=w.Label;
                     // Leading digits have a wider left bearing than Chinese glyphs.
                     float labelX=Char.IsDigit(label[0]) ? 17 : (float)Math.Ceiling(18*scale)/scale;
                     Write(g,label,fg,14,labelX,y+4,180,35,true);
-                    Write(g,n+"%",fg,28,194,y-2,105,44,true,StringAlignment.Far,true);
+                    Write(g,n+"%",bar,28,194,y-2,105,44,true,StringAlignment.Far,true);
                     Art.Box(g,line,20,y+47,276,8,4);
                     if (n>0) Art.Box(g,bar,20,y+47,2.76f*n,8,4);
                     string duration=w.Countdown(now);

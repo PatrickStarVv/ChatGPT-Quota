@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -69,11 +70,75 @@ namespace CodexQuota
             get { return Reset.HasValue ? "等待刷新" : "重置时间未知"; }
         }
 
-        public string ResetTip(DateTimeOffset now,bool compact)
+        public string ResetTip(DateTimeOffset now)
         {
             string duration=Countdown(now);
             if (duration.Length==0) return ResetStatus;
-            return compact ? duration+"（"+ResetLabel+"）" : "Resets in "+duration+" · "+ResetLabel;
+            return duration+"（"+ResetLabel+"）";
+        }
+    }
+
+    // Explorer draws a plain string in a proportional font. Measure once, then
+    // approximate column positions without creating a custom window or timer.
+    internal static class TipSpacing
+    {
+        const string Glyphs="0123456789%dhm< \u2009\u2002\u2007\u3000";
+        static readonly float[] widths=new float[Glyphs.Length];
+        static readonly string[] gaps={"","\u2009"," ","\u2002","\u2007","  ","\u2002\u2009",
+                                       "\u2007\u2009","\u2007 ","\u3000","\u3000 ","\u3000\u2007","\u3000\u3000"};
+
+        static TipSpacing()
+        {
+            using(var font=SystemFonts.StatusFont)
+            using(var bitmap=new Bitmap(1,1))
+            using(var g=Graphics.FromImage(bitmap))
+            using(var fmt=StringFormat.GenericTypographic) {
+                fmt.FormatFlags|=StringFormatFlags.MeasureTrailingSpaces;
+                for(int i=0;i<Glyphs.Length;i++)
+                    widths[i]=g.MeasureString(Glyphs[i].ToString(),font,1000,fmt).Width;
+            }
+        }
+
+        internal static float Width(string text,int end)
+        {
+            float total=0;
+            for(int i=0;i<end;i++) {
+                int index=Glyphs.IndexOf(text[i]);
+                total+=widths[index<0 ? widths.Length-1 : index]; // CJK labels are full-width.
+            }
+            return total;
+        }
+
+        internal static void Align(string[] rows,char marker,ref int spare)
+        {
+            int a=rows[0].IndexOf(marker), b=rows[1].IndexOf(marker);
+            if(a<0 || b<0) return;
+            float delta=Width(rows[0],a)-Width(rows[1],b);
+            int i=delta<0 ? 0 : 1;
+            string row=rows[i];
+            int end=i==0 ? a : b;
+            int split=row.LastIndexOf(' ',end);
+            if(split<0) return;
+
+            // Replace the existing separator. Split extra space around the final
+            // unit so a short value like 4h doesn't leave a hole before the time.
+            float space=Width(" ",1), extra=Math.Abs(delta), cost=extra;
+            string inner=" ", tail="";
+            foreach(var mid in gaps) {
+                float fill=Width(mid,mid.Length)-space;
+                if(fill<0 || mid.Length>spare+1) continue;
+                int choices=marker=='%' ? 1 : gaps.Length;
+                for(int j=0;j<choices;j++) {
+                    string last=gaps[j];
+                    if(mid.Length+last.Length>spare+1) continue;
+                    float pad=Width(last,last.Length);
+                    float loss=Math.Abs(extra-fill-pad)+Math.Abs(fill-pad)*.07f;
+                    if(loss<cost) { cost=loss; inner=mid; tail=last; }
+                }
+            }
+            if(inner==" " && tail.Length==0) return;
+            rows[i]=row.Insert(end,tail).Remove(split,1).Insert(split,inner);
+            spare-=inner.Length+tail.Length-1;
         }
     }
 
@@ -161,14 +226,18 @@ namespace CodexQuota
         string TipText(DateTimeOffset now)
         {
             if (Error != null) return "ChatGPT · " + Error;
-            if (Windows.Length==1) {
-                var one=Windows[0];
-                return "ChatGPT · "+one.Label+" "+one.Remaining+"%\n"+one.ResetTip(now,false);
+            const string header="ChatGPT\n";
+            var rows=new string[Windows.Length];
+            for(int i=0;i<Windows.Length;i++) {
+                var w=Windows[i];
+                rows[i]=w.Label+" "+w.Remaining+"% "+w.ResetTip(now);
             }
-            string tip="ChatGPT";
-            foreach (var w in Windows)
-                tip+="\n"+w.Label+" "+w.Remaining+"% "+w.ResetTip(now,true);
-            return tip;
+            if(rows.Length==2) {
+                int spare=63-header.Length-1-rows[0].Length-rows[1].Length;
+                TipSpacing.Align(rows,'%',ref spare);
+                TipSpacing.Align(rows,'（',ref spare);
+            }
+            return header+String.Join("\n",rows);
         }
     }
 
@@ -189,7 +258,7 @@ namespace CodexQuota
             stop.ThrowIfCancellationRequested();
             var json = new JavaScriptSerializer();
             p.StandardInput.AutoFlush = true;
-            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""ChatGPT Quota"",""version"":""1.5.0""}}}");
+            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""codex_quota_tray"",""title"":""ChatGPT Quota"",""version"":""1.5.1""}}}");
             var clock = Stopwatch.StartNew();
             for (;;) {
                 int timeout = 25000 - (int)clock.ElapsedMilliseconds;
