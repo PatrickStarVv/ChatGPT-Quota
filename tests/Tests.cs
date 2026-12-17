@@ -170,6 +170,78 @@ namespace ChatGPTQuota
                    "missing limits never display fictitious percentages");
         }
 
+        static void CheckPopupPosition()
+        {
+            var work=new Rectangle(0,0,2560,1380);
+            var anchor=new Point(2310,1410);
+            var normal=Card.PopupPosition(anchor,new Size(395,261),work);
+            var update=Card.PopupPosition(anchor,new Size(395,311),work);
+            Expect(normal.X==2113 && normal.X==update.X && normal.Y+261==update.Y+311 &&
+                   update.Y+311==work.Bottom-10,"refresh and update preserve the tray center and bottom edge");
+            var secondary=new Rectangle(-1920,48,1920,1032);
+            Expect(Card.PopupPosition(new Point(-275,21),new Size(316,360),secondary)==new Point(-433,58),
+                   "top taskbar on a negative-coordinate monitor");
+            Expect(Card.PopupPosition(new Point(2510,1410),new Size(620,250),work)==new Point(1930,1120),
+                   "wide release dialog stays on the tray monitor");
+            Expect(Card.PopupPosition(new Point(-1918,1040),new Size(395,390),secondary)==new Point(-1912,680),
+                   "popup stays inside the left edge of the tray monitor");
+            var menu=new Size(156,160);
+            Expect(TrayMenu.MainPosition(anchor,menu,work)==new Point(2232,1210) &&
+                   TrayMenu.MainPosition(anchor,new Size(156,196),work)==new Point(2232,1174),
+                   "tray menus share the icon center and the card's bottom margin");
+            Expect(TrayMenu.MainPosition(new Point(-275,21),menu,secondary)==new Point(-353,58),
+                   "top tray on the second monitor opens downwards");
+            Expect(TrayMenu.MainPosition(new Point(2580,900),menu,work)==new Point(2394,820) &&
+                   TrayMenu.MainPosition(new Point(2200,1160),menu,work)==new Point(2122,980),
+                   "side taskbar and hidden tray icons keep the menu nearby");
+        }
+
+        static void CheckTrayMenu()
+        {
+            using(var font=new Font("Microsoft YaHei UI",TrayMenu.FontSize))
+            using(var menu=new ContextMenuStrip()) {
+                var style=new TrayMenu();
+                style.Apply(menu,font);
+                var parent=new ToolStripMenuItem("额度周期");
+                var sub=(ToolStripDropDownMenu)parent.DropDown;
+                style.Apply(sub,font);
+                sub.Items.Add(new ToolStripMenuItem("5小时") {Checked=true});
+                sub.Items.Add("周额度");
+                menu.Items.Add(parent);
+                menu.Items.Add("退出小组件");
+                Expect(!parent.ShowShortcutKeys && ((ToolStripMenuItem)sub.Items[0]).ShowShortcutKeys,
+                       "only the main menu drops the unused shortcut column");
+                foreach(var list in new ToolStripDropDownMenu[]{menu,sub}) {
+                    list.PerformLayout();
+                    foreach(ToolStripItem item in list.Items) {
+                        var r=item.Bounds;
+                        Expect(r.Height>=font.Height+8 && list.GetItemAt(r.Width/2,r.Top+1)==item &&
+                               list.GetItemAt(r.Width/2,r.Bottom-2)==item,"full menu row is clickable: "+item.Text);
+                    }
+                    using(var bmp=new Bitmap(list.Width,list.Height))
+                    foreach(bool light in new[]{true,false}) {
+                        style.SetTheme(light);
+                        list.DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));
+                    }
+                }
+                var wide=new ToolStripMenuItem("刷新间隔");
+                style.Apply((ToolStripDropDownMenu)wide.DropDown,font);
+                wide.DropDownItems.Add("30 分钟");
+                menu.Items.Add(wide);
+                menu.PerformLayout();
+                int narrowWidth=sub.GetPreferredSize(Size.Empty).Width;
+                int wideWidth=wide.DropDown.GetPreferredSize(Size.Empty).Width;
+                var work=Rectangle.FromLTRB(menu.Left-800,menu.Top,menu.Right+narrowWidth+4,menu.Bottom+400);
+                TrayMenu.AlignSubmenus(menu,work);
+                Expect(wideWidth>narrowWidth && menu.DefaultDropDownDirection==ToolStripDropDownDirection.Left,
+                       "all submenus open left when only the narrow one fits on the right");
+                work.Width+=wideWidth;
+                TrayMenu.AlignSubmenus(menu,work);
+                Expect(menu.DefaultDropDownDirection==ToolStripDropDownDirection.Right,
+                       "all submenus open right when the widest fits");
+            }
+        }
+
         static void CheckCancellation()
         {
             Expect(Query.Read(new CancellationToken(true)).Error=="查询已取消","cancel before client startup");
@@ -437,6 +509,8 @@ namespace ChatGPTQuota
             }
             Application.EnableVisualStyles();
             CheckTraySelection();
+            CheckPopupPosition();
+            CheckTrayMenu();
             CheckCancellation();
             CheckUpdates();
             CheckSecurity();
@@ -545,6 +619,18 @@ namespace ChatGPTQuota
                         if (panel.Height!=height || updates!=before+1 || clicked!=1) throw new Exception("hidden update link");
                     }
                     Expect(updates==3,"update banner on weekly, dual and error panels at "+dpi);
+                    foreach(var result in new[]{UpdateStep.Current,UpdateStep.CheckFailed}) {
+                        panel.UpdateVersion=result==UpdateStep.Current ? null : "1.10.0";
+                        panel.SetUpdateStep(result);
+                        panel.Configure(single,false,true,dpi);
+                        int y=(int)(173*dpi);
+                        panel.ClickAt(new Point((int)(170*dpi),y));
+                        panel.ClickAt(new Point((int)(250*dpi),y));
+                        Expect(panel.ShowingCheckResult && panel.Height==initialBounds.Height+40*dpi &&
+                               panel.AccessibleDescription.StartsWith(result==UpdateStep.Current ? "已是最新版本" : "检查更新失败") &&
+                               updates==3 && notesOpened==3,"read-only check result "+result+" at "+dpi);
+                    }
+                    panel.SetUpdateStep(UpdateStep.Available);
                     panel.UpdateVersion="1.6.1";
                     panel.Configure(single,false,true,dpi);
                     var cancel=new Point((int)(270*dpi),(int)(173*dpi));
