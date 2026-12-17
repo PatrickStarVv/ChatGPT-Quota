@@ -1,0 +1,137 @@
+name: Windows release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '版本号（如 v1.6.0）'
+        type: string
+        required: true
+      publish:
+        description: '正式发布（默认仅构建和验签，不创建版本）'
+        type: boolean
+        default: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+  # SHA-256 of the RSA modulus. A different key would strand installed clients.
+  KEY_SHA256: 12BA9189A2F10DFE6F68B0F71AAEBF35F1E7D6A0D0FBBD203742E19A061AAB68
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quota-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository_id == '1495769106' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Validate the version and public key
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {throw 'Invalid version tag'}
+          $key = [Convert]::FromBase64String($env:UPDATE_PUBLIC_KEY)
+          if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($key)) -cne $env:KEY_SHA256) {throw 'Unexpected release public key'}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test and build the selected main commit
+        id: build
+        shell: powershell
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) {throw 'Unexpected build revision'}
+          .\build.ps1 -Release
+          $file = "ChatGPT-Quota-Setup-$env:RELEASE_TAG.exe"
+          if (!(Test-Path -LiteralPath $file)) {throw 'Tag and installer versions differ'}
+          if ((Get-FileHash -LiteralPath src\build\update.pub).Hash -cne $env:KEY_SHA256) {throw 'Build key changed'}
+          "digest=$((Get-FileHash -LiteralPath $file).Hash)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: ChatGPT-Quota-Setup-${{ inputs.tag }}.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    environment: release
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: package
+      - name: Check the signing inputs
+        shell: pwsh
+        env:
+          EXPECTED: ${{ needs.build.outputs.digest }}
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) {throw 'Unexpected signing revision'}
+          $file = "package/ChatGPT-Quota-Setup-$env:RELEASE_TAG.exe"
+          if ((Get-FileHash -LiteralPath $file).Hash -cne $env:EXPECTED) {throw 'Installer changed'}
+          $key = [Convert]::FromBase64String($env:UPDATE_PUBLIC_KEY)
+          if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($key)) -cne $env:KEY_SHA256) {throw 'Signing public key changed'}
+      - name: Sign and verify with the release key
+        shell: powershell
+        env:
+          UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
+        run: |
+          .\.github\sign-update.ps1 -Tag $env:RELEASE_TAG -Installer "package\ChatGPT-Quota-Setup-$env:RELEASE_TAG.exe" -OutputFile "$env:GITHUB_WORKSPACE\package\notes.md"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.publish
+        with:
+          name: verified
+          path: package/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [build, sign]
+    if: inputs.publish
+    runs-on: windows-2025
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified
+          path: package
+      - name: Publish one verified installer
+        shell: pwsh
+        env:
+          EXPECTED: ${{ needs.build.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $file = "package/ChatGPT-Quota-Setup-$tag.exe"
+          if ((Get-FileHash -LiteralPath $file).Hash -cne $env:EXPECTED) {throw 'Installer changed'}
+          $repo = "repos/$env:GITHUB_REPOSITORY"
+          $latest = gh api "$repo/releases/latest" --jq .tag_name
+          if ($LASTEXITCODE -or [version]$latest.TrimStart('v') -ge [version]$tag.TrimStart('v')) {throw 'Release version must increase'}
+          $head = gh api "$repo/git/ref/heads/main" --jq .object.sha
+          if ($LASTEXITCODE -or $head -cne $env:GITHUB_SHA) {throw 'main has changed since the build'}
+          # Only the publish job may create a tag. Never move an existing tag.
+          $refs = gh api "$repo/git/matching-refs/tags/$tag" --jq '.[].ref'
+          if ($LASTEXITCODE) {throw 'Cannot check release tag'}
+          if ($refs -cnotcontains "refs/tags/$tag") {
+            gh api --method POST "$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$env:GITHUB_SHA" --silent
+            if ($LASTEXITCODE) {throw 'Cannot create release tag'}
+          }
+          $sha = gh api "$repo/git/ref/tags/$tag" --jq .object.sha
+          if ($LASTEXITCODE -or $sha -cne $env:GITHUB_SHA) {throw 'Release tag does not match the verified commit'}
+          gh release create $tag $file --repo $env:GITHUB_REPOSITORY --verify-tag --title "ChatGPT Quota $tag" --notes-file package/notes.md
+          if ($LASTEXITCODE) {throw 'Release failed'}
