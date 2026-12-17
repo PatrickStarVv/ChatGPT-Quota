@@ -2,7 +2,7 @@
 
 在 Windows 任务栏查看 ChatGPT 剩余额度
 
-[**下载 Windows 安装包 · v1.6.0**](https://github.com/PatrickStarVv/ChatGPT-Quota/releases/download/v1.6.0/ChatGPT-Quota-Setup-v1.6.0.exe) · [更新日志](https://github.com/PatrickStarVv/ChatGPT-Quota/releases) · [反馈问题](https://github.com/PatrickStarVv/ChatGPT-Quota/issues)
+[**下载 Windows 安装包 · v1.6.1**](https://github.com/PatrickStarVv/ChatGPT-Quota/releases/download/v1.6.1/ChatGPT-Quota-Setup-v1.6.1.exe) · [更新日志](https://github.com/PatrickStarVv/ChatGPT-Quota/releases) · [反馈问题](https://github.com/PatrickStarVv/ChatGPT-Quota/issues)
 
 > **轻量、稳定、少打扰。**
 
