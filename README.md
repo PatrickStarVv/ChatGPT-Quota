@@ -2,7 +2,7 @@
 
 在 Windows 任务栏查看 ChatGPT 剩余额度
 
-[**下载 Windows 安装包**](https://github.com/PatrickStarVv/ChatGPT-Quota/releases/latest) · [更新日志](https://github.com/PatrickStarVv/ChatGPT-Quota/releases) · [反馈问题](https://github.com/PatrickStarVv/ChatGPT-Quota/issues)
+[**下载 Windows 安装包 · v1.6.4**](https://github.com/PatrickStarVv/ChatGPT-Quota/releases/download/v1.6.4/ChatGPT-Quota-Setup-v1.6.4.exe) · [更新日志](https://github.com/PatrickStarVv/ChatGPT-Quota/releases) · [反馈问题](https://github.com/PatrickStarVv/ChatGPT-Quota/issues)
 
 > **轻量、稳定、少打扰。**
 
@@ -16,7 +16,7 @@
 | 单击 | 打开详情面板，可手动刷新 |
 | 右键 | 切换额度周期、设置刷新间隔、检查更新、开机自启或退出 |
 
-同时有两项额度时，托盘默认显示**「5小时」**。右键点击托盘数字，在「额度周期」中切换「5小时」或「周额度」。重启后保留选择，悬停或单击可查看两项额度。
+同时有两项额度时，托盘默认显示「5小时」。右键点击托盘数字，在「额度周期」中切换「5小时」或「周额度」。重启后保留选择，悬停或单击可查看两项额度。
 
 默认每 5 分钟刷新额度，每天检查一次更新。发现新版时只提示，点击「立即更新」才会下载。
 
