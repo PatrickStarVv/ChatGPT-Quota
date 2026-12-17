@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 
-namespace CodexQuotaSetup
+namespace ChatGPTQuotaSetup
 {
     internal static class SetupArt
     {
@@ -22,9 +22,17 @@ namespace CodexQuotaSetup
         public static Bitmap Draw(int size,bool installer)
         {
             var image=new Bitmap(size,size,PixelFormat.Format32bppArgb);
-            using (var g=Graphics.FromImage(image)) {
+            using (var g=Graphics.FromImage(image)) Paint(g,0,0,size,installer);
+            return image;
+        }
+        // Paint the same gauge directly at the panel's current DPI.
+        public static void Paint(Graphics g,int x,int y,int size,bool installer)
+        {
+            var state=g.Save();
+            try {
                 g.SmoothingMode=SmoothingMode.AntiAlias;
                 g.PixelOffsetMode=PixelOffsetMode.Half;
+                g.TranslateTransform(x,y);
                 g.ScaleTransform(size/100f,size/100f);
                 var navy=Color.FromArgb(15,33,54);
                 var mint=Color.FromArgb(130,255,207);
@@ -53,8 +61,7 @@ namespace CodexQuotaSetup
                         g.DrawLines(p,new [] {new Point(67,77),new Point(76,86),new Point(85,77)});
                     }
                 }
-            }
-            return image;
+            } finally { g.Restore(state); }
         }
 #if ARTBUILD
         static byte[] Frame(int size,bool setup)

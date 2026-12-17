@@ -7,8 +7,105 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace CodexQuota
+namespace ChatGPTQuota
 {
+    // Use the shell's full tooltip buffer. The hidden window only receives tray messages.
+    sealed class NativeTrayIcon : NativeWindow, IDisposable
+    {
+        const int Callback=0x8001, LeftUp=0x202, RightUp=0x205;
+        const uint Add=0, Modify=1, Delete=2, MessageFlag=1, IconFlag=2, TipFlag=4;
+        [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+        struct Data
+        {
+            public int Size;
+            public IntPtr Window;
+            public uint Id,Flags,Message;
+            public IntPtr Icon;
+            [MarshalAs(UnmanagedType.ByValTStr,SizeConst=Snapshot.TipLimit+1)] public string Tip;
+            public uint State,StateMask;
+            [MarshalAs(UnmanagedType.ByValTStr,SizeConst=256)] public string Info;
+            public uint Version;
+            [MarshalAs(UnmanagedType.ByValTStr,SizeConst=64)] public string Title;
+            public uint InfoFlags;
+            public Guid Guid;
+            public IntPtr Balloon;
+        }
+
+        [DllImport("shell32.dll",ExactSpelling=true)]
+        static extern bool Shell_NotifyIconW(uint command,[In] ref Data data);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+        static extern int RegisterWindowMessage(string name);
+        [DllImport("user32.dll")]
+        static extern bool SetForegroundWindow(IntPtr window);
+
+        readonly int taskbarCreated=RegisterWindowMessage("TaskbarCreated");
+        Data data;
+        bool visible,registered;
+        public event Action LeftClick;
+        public ContextMenuStrip ContextMenuStrip { get; set; }
+
+        public NativeTrayIcon()
+        {
+            CreateHandle(new CreateParams { Style=unchecked((int)0x80000000),ExStyle=0x80 });
+            data=new Data { Size=Marshal.SizeOf(typeof(Data)),Window=Handle,Id=1,Message=Callback,Tip="" };
+        }
+
+        public string Text
+        {
+            get { return data.Tip; }
+            set {
+                if(value.Length>Snapshot.TipLimit) throw new ArgumentOutOfRangeException("value");
+                data.Tip=value;
+                Sync(TipFlag);
+            }
+        }
+        public Icon Icon
+        {
+            set { data.Icon=value.Handle; Sync(IconFlag); }
+        }
+        public bool Visible
+        {
+            set { visible=value; Sync(IconFlag|TipFlag); }
+        }
+
+        void Sync(uint flags)
+        {
+            if(!visible || data.Icon==IntPtr.Zero) {
+                if(registered) Shell_NotifyIconW(Delete,ref data);
+                registered=false;
+                return;
+            }
+            data.Flags=flags;
+            if(registered && Shell_NotifyIconW(Modify,ref data)) return;
+            data.Flags=MessageFlag|IconFlag|TipFlag;
+            registered=Shell_NotifyIconW(Add,ref data) || Shell_NotifyIconW(Modify,ref data);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if(m.Msg==Callback) {
+                if(!visible || m.WParam!=(IntPtr)1) return;
+                if(m.LParam==(IntPtr)LeftUp && LeftClick!=null) LeftClick();
+                if(m.LParam==(IntPtr)RightUp && ContextMenuStrip!=null) {
+                    SetForegroundWindow(Handle);
+                    ContextMenuStrip.Show(Cursor.Position);
+                }
+                return;
+            }
+            if(taskbarCreated!=0 && m.Msg==taskbarCreated) {
+                registered=false;
+                Sync(IconFlag|TipFlag);
+            }
+            base.WndProc(ref m);
+        }
+
+        public void Dispose()
+        {
+            Visible=false;
+            if(Handle!=IntPtr.Zero) DestroyHandle();
+        }
+    }
+
     internal static class Art
     {
         // Share the same thresholds between the taskbar, percentages and bars.
@@ -123,6 +220,8 @@ namespace CodexQuota
         }
     }
 
+    internal enum UpdateStep { Available, Downloading, Verifying, Failed, Rejected, Installing }
+
     internal sealed class Card : Form
     {
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int key, ref int value, int size);
@@ -138,6 +237,45 @@ namespace CodexQuota
         public static readonly int[] Choices = { 1, 2, 5, 10, 15, 30 };
         public int Minutes { get; private set; }
         internal string UpdateVersion { get; set; }
+        internal bool ManualUpdate { get; set; }
+        UpdateStep step;
+        int percent;
+        bool UpdateEnabled { get { return HasUpdate && step!=UpdateStep.Verifying && step!=UpdateStep.Installing; } }
+        string UpdateText {
+            get {
+                switch (step) {
+                    case UpdateStep.Downloading: return "下载中  "+percent+"%";
+                    case UpdateStep.Verifying: return "正在验证签名…";
+                    case UpdateStep.Failed: return "更新失败";
+                    case UpdateStep.Rejected: return "签名验证失败";
+                    case UpdateStep.Installing: return "已验证，等待安装";
+                    default: return "新版本 v"+UpdateVersion;
+                }
+            }
+        }
+        string UpdateAction {
+            get {
+                switch (step) {
+                    case UpdateStep.Available: return ManualUpdate ? "GitHub" : "立即更新";
+                    case UpdateStep.Downloading: return "取消";
+                    case UpdateStep.Rejected:
+                    case UpdateStep.Failed: return "重试";
+                    default: return "";
+                }
+            }
+        }
+        internal void SetUpdateStep(UpdateStep value,int progress=0)
+        {
+            step=value;
+            percent=Math.Max(0,Math.Min(100,progress));
+            if (!UpdateEnabled && hover==Target.Update) SetHover(Target.None);
+            DescribeUpdate();
+            Invalidate();
+        }
+        void DescribeUpdate()
+        {
+            AccessibleDescription=HasUpdate ? UpdateText+(UpdateEnabled ? "，按 U "+UpdateAction : "") : null;
+        }
         internal event Action UpdateClicked;
         bool HasUpdate { get { return !String.IsNullOrEmpty(UpdateVersion); } }
         int UpdateTop { get { return 56 + (data==null ? 1 : Math.Max(1,data.Windows.Length))*Row; } }
@@ -162,7 +300,7 @@ namespace CodexQuota
             KeyDown += delegate(object s, KeyEventArgs e) {
                 if (e.KeyCode == Keys.Escape) Hide();
                 if (!busy && (e.KeyCode == Keys.F5 || e.KeyCode == Keys.Enter)) refresh();
-                if (e.KeyCode == Keys.U && HasUpdate && UpdateClicked!=null) {
+                if (e.KeyCode == Keys.U && UpdateEnabled && UpdateClicked!=null) {
                     e.SuppressKeyPress=true;
                     UpdateClicked();
                 }
@@ -193,7 +331,7 @@ namespace CodexQuota
         }
         Target ButtonAt(Point p)
         {
-            if (HasUpdate && p.X>=20*scale && p.X<296*scale &&
+            if (UpdateEnabled && p.X>=(step==UpdateStep.Downloading ? 240 : 20)*scale && p.X<296*scale &&
                 p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale) return Target.Update;
             if (!busy && p.X>=205*scale && p.X<297*scale &&
                 p.Y>=(FooterTop+10)*scale && p.Y<(FooterTop+42)*scale) return Target.Refresh;
@@ -233,7 +371,7 @@ namespace CodexQuota
             scale = dpi;
             ClientSize=new Size((int)Math.Round(Wide*scale),(int)Math.Round(Tall*scale));
             AccessibleName = data == null ? "查询额度中…" : tip ?? data.Tip();
-            AccessibleDescription = HasUpdate ? "新版本 v"+UpdateVersion+"，按 U 打开 GitHub 发布页" : null;
+            DescribeUpdate();
             SetHover(Target.None);
             Invalidate();
         }
@@ -258,12 +396,7 @@ namespace CodexQuota
             Color soft=dark ? Color.FromArgb(49,55,65) : Color.FromArgb(239,243,246);
             Color accent=dark ? Color.FromArgb(76,225,176) : Color.FromArgb(0,141,104);
             g.Clear(dark ? Color.FromArgb(31,35,42) : Color.White);
-            Art.Box(g,fg,20,17,25,25,7);
-            using (var pen=new Pen(dark ? Color.FromArgb(31,35,42) : Color.White,1.8f)) {
-                pen.StartCap=pen.EndCap=LineCap.Round;
-                g.DrawLines(pen,new [] {new Point(26,25),new Point(30,29),new Point(26,33)});
-                g.DrawLine(pen,33,33,39,33);
-            }
+            ChatGPTQuotaSetup.SetupArt.Paint(g,20,17,25,false);
             Write(g,"ChatGPT 额度",fg,16,52,14,140,30,true);
             if (data != null && data.Plan.Length>0) {
                 int w=Math.Min(104,24+8*data.Plan.Length);
@@ -300,13 +433,21 @@ namespace CodexQuota
             int top=FooterTop;
             if (HasUpdate) {
                 int y=UpdateTop;
-                Color link=dark ? accent : Color.FromArgb(0,105,78);
-                Art.Box(g,Color.FromArgb(hover==Target.Update ? 42 : 23,accent),20,y,276,30,8);
-                Write(g,"新版本 v"+UpdateVersion,link,12,29,y,185,30,true);
-                Write(g,"GitHub",link,12,216,y,49,30,false,StringAlignment.Far,true);
-                using (var pen=new Pen(link,1.5f)) {
-                    g.DrawLine(pen,273,y+19,281,y+11);
-                    g.DrawLines(pen,new [] {new Point(274,y+11),new Point(281,y+11),new Point(281,y+18)});
+                bool error=step==UpdateStep.Failed || step==UpdateStep.Rejected;
+                Color link=error ? Art.Level(0,!dark) : dark ? accent : Color.FromArgb(0,105,78);
+                Art.Box(g,Color.FromArgb(hover==Target.Update ? 42 : 23,link),20,y,276,30,8);
+                Write(g,UpdateText,link,12,29,y,177,30,true);
+                if (step==UpdateStep.Downloading) {
+                    Art.Box(g,Color.FromArgb(54,link),118,y+13,109,4,2);
+                    Art.Box(g,link,118,y+13,109*percent/100f,4,2);
+                }
+                bool arrow=step==UpdateStep.Available && !ManualUpdate;
+                Write(g,UpdateAction,link,12,209,y,arrow?60:77,30,true,StringAlignment.Far);
+                if (arrow) using (var pen=new Pen(link,1.5f)) {
+                    pen.StartCap=pen.EndCap=LineCap.Round;
+                    g.DrawLine(pen,277,y+9,277,y+17);
+                    g.DrawLines(pen,new [] {new Point(273,y+14),new Point(277,y+18),new Point(281,y+14)});
+                    g.DrawLine(pen,272,y+21,282,y+21);
                 }
             }
             using (var pen=new Pen(line,1)) {

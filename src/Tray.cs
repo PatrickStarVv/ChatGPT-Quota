@@ -2,14 +2,16 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Security.Cryptography;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.5.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
 [assembly: System.Reflection.AssemblyTitle("ChatGPT Quota")]
 [assembly: System.Reflection.AssemblyProduct("ChatGPT Quota")]
 
-namespace CodexQuota
+namespace ChatGPTQuota
 {
     static class Program
     {
@@ -17,7 +19,7 @@ namespace CodexQuota
         static void Main()
         {
             bool owner;
-            using (var mutex = new Mutex(true, @"Local\CodexQuotaTray.v1", out owner)) {
+            using (var mutex = new Mutex(true, @"Local\ChatGPTQuotaTray.v1", out owner)) {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 if (!owner) {
@@ -33,9 +35,9 @@ namespace CodexQuota
     sealed class Tray : ApplicationContext
     {
         const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        const string StartupName = "CodexQuotaTray";
-        const string SettingsKey = @"HKEY_CURRENT_USER\Software\CodexQuotaTray";
-        readonly NotifyIcon tray = new NotifyIcon();
+        const string StartupName = "ChatGPT-Quota";
+        const string SettingsKey = @"HKEY_CURRENT_USER\Software\ChatGPT-Quota";
+        readonly NativeTrayIcon tray = new NativeTrayIcon();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval=15000 };
         readonly Card card;
@@ -47,6 +49,9 @@ namespace CodexQuota
         long lastUpdateCheck;
         string availableVersion;
         bool checkingUpdates;
+        CancellationTokenSource transfer;
+        bool installerOpen, canceled;
+        int cleanupAttempts=3;
         Snapshot data;
         Point anchor;
         bool busy, closed;
@@ -65,7 +70,8 @@ namespace CodexQuota
             int interval=5;
             try { interval=(int)Registry.GetValue(SettingsKey,"RefreshMinutes",5); } catch (Exception) {}
             card=new Card(Refresh,interval);
-            card.UpdateClicked+=OpenReleases;
+            card.ManualUpdate=!UpdatePackage.Configured;
+            card.UpdateClicked+=StartUpdate;
             try {
                 updateDays=Updates.NormalizeDays(Registry.GetValue(SettingsKey,"UpdateCheckDays",1));
                 lastUpdateCheck=Registry.GetValue(SettingsKey,"LastUpdateCheck",null) as long? ?? 0L;
@@ -75,7 +81,7 @@ namespace CodexQuota
             UpdateNotice();
             int pid;
             using(var self=System.Diagnostics.Process.GetCurrentProcess()) pid=self.Id;
-            stopSignal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\CodexQuota.Exit."+pid);
+            stopSignal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\ChatGPTQuota.Exit."+pid);
             stopRegistration=ThreadPool.RegisterWaitForSingleObject(stopSignal,delegate {
                 try { card.BeginInvoke((Action)RequestExit); }
                 catch(InvalidOperationException) { }
@@ -103,9 +109,10 @@ namespace CodexQuota
             menu.Items.Add("退出小组件",null,delegate { RequestExit(); });
             menu.Opening += delegate { card.Hide(); startup.Checked=IsStartup(); };
             tray.ContextMenuStrip=menu;
-            tray.MouseClick += delegate(object sender,MouseEventArgs e) {
-                if (e.Button!=MouseButtons.Left || exiting || closed) return;
+            tray.LeftClick += delegate {
+                if (exiting || closed) return;
                 if (card.Visible) { card.Hide(); return; }
+                UpdateNotice();
                 anchor=Cursor.Position;
                 Check();
                 card.Present(data,busy,anchor,tray.Text);
@@ -144,7 +151,8 @@ namespace CodexQuota
             card.Hide();
             // The query worker owns the child and finishes cleanup before ExitThread.
             if (busy) shutdown.Cancel();
-            else ExitThread();
+            if (transfer!=null) transfer.Cancel();
+            if (!busy && transfer==null) ExitThread();
         }
 
         TimeSpan Period { get { return TimeSpan.FromMinutes(card.Minutes); } }
@@ -195,11 +203,12 @@ namespace CodexQuota
             choices.Items.Add(item);
         }
 
-        void UpdateNotice()
+        void UpdateNotice(bool manual=false)
         {
-            string notice=updateDays==0 ? null : availableVersion;
+            string notice=updateDays==0 && !manual && transfer==null && !installerOpen ? null : availableVersion;
             if (card.UpdateVersion==notice) return;
             card.UpdateVersion=notice;
+            card.SetUpdateStep(UpdateStep.Available);
             if (card.Visible) card.Present(data,busy,anchor,tray.Text);
         }
 
@@ -210,18 +219,77 @@ namespace CodexQuota
 #endif
         }
 
-        void OpenReleases()
+        async void StartUpdate()
         {
-            try {
-                using (Process.Start(new ProcessStartInfo(Updates.Page) { UseShellExecute=true })) {}
-            } catch (Exception) {
-                MessageBox.Show("请在浏览器中打开\n"+Updates.Page,"ChatGPT Quota");
+            if(exiting || closed || installerOpen) return;
+            if(card.ManualUpdate) {
+                // Local source builds have no trust anchor. Never run downloaded code in them.
+                try { using(Process.Start(new ProcessStartInfo("https://github.com/PatrickStarVv/ChatGPT-Quota/releases/latest"){UseShellExecute=true})) {} }
+                catch(Exception) {MessageBox.Show("无法打开 GitHub 发布页。","ChatGPT Quota");}
+                return;
             }
+            if(transfer!=null) {
+                canceled=true;
+                transfer.Cancel();
+                return;
+            }
+            Version wanted=Updates.ParseTag(availableVersion);
+            if(wanted==null || wanted<=Updates.Current) return;
+            var operation=new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            var token=operation.Token;
+            transfer=operation;
+            canceled=false;
+            checkNow.Enabled=false;
+            card.SetUpdateStep(UpdateStep.Downloading);
+            IProgress<int> progress=new Progress<int>(delegate(int value) {
+                if(!closed && !exiting && transfer==operation && !token.IsCancellationRequested)
+                    card.SetUpdateStep(value<0 ? UpdateStep.Verifying : UpdateStep.Downloading,value);
+            });
+            UpdatePackage package=null;
+            Process installer=null;
+            try {
+                package=await Task.Run(()=>Updates.Download(wanted,token,progress.Report));
+                token.ThrowIfCancellationRequested();
+                card.SetUpdateStep(UpdateStep.Verifying);
+                await package.CheckAttachmentAsync();
+                token.ThrowIfCancellationRequested();
+                if(closed || exiting) return;
+                installer=package.Launch();
+                installerOpen=true;
+                card.SetUpdateStep(UpdateStep.Installing);
+            } catch(Exception ex) {
+                if(!closed && !exiting) {
+                    bool declined=ex is System.ComponentModel.Win32Exception &&
+                        ((System.ComponentModel.Win32Exception)ex).NativeErrorCode==1223;
+                    card.SetUpdateStep(canceled || declined ? UpdateStep.Available :
+                        ex is CryptographicException ? UpdateStep.Rejected : UpdateStep.Failed);
+                    if(!canceled && !declined && !card.Visible)
+                        MessageBox.Show(ex is CryptographicException ? "签名验证失败，已阻止安装。" :
+                            "更新失败，请重新检查更新。","ChatGPT Quota");
+                }
+            } finally {
+                transfer=null;
+                operation.Dispose();
+                if(installer==null && package!=null) package.Dispose();
+                if(!closed && !exiting) checkNow.Enabled=!checkingUpdates && !installerOpen;
+                if(exiting && !busy && !closed) ExitThread();
+            }
+            if(installer==null) return;
+            // Setup owns the existing stop/restart handshake. Never wait for it during exit.
+            using(package) using(installer) {
+                try { await Task.Run(()=>installer.WaitForExit()); }
+                catch(InvalidOperationException) {}
+            }
+            if(closed || exiting) return;
+            installerOpen=false;
+            checkNow.Enabled=true;
+            card.SetUpdateStep(UpdateStep.Available);
+            UpdateNotice();
         }
 
         void CheckForUpdates(bool manual)
         {
-            if (checkingUpdates || closed || exiting) return;
+            if (checkingUpdates || transfer!=null || installerOpen || closed || exiting) return;
             long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if (!manual && !Updates.Due(lastUpdateCheck,now,updateDays)) return;
             checkingUpdates=true;
@@ -244,8 +312,9 @@ namespace CodexQuota
         {
             if (closed || exiting) return;
             checkingUpdates=false;
-            checkNow.Enabled=true;
+            checkNow.Enabled=transfer==null && !installerOpen;
             checkNow.Text=NowLabel;
+            if(transfer!=null || installerOpen) return;
             if (latest!=null) {
                 string available=latest>Updates.Current ? latest.ToString() : null;
                 if (available!=availableVersion) {
@@ -259,8 +328,12 @@ namespace CodexQuota
             const string title="ChatGPT Quota · 检查更新";
             if (latest==null) MessageBox.Show("检查更新失败，请稍后重试。",title);
             else if (latest<=Updates.Current) MessageBox.Show("已是最新版本 v"+Updates.Current.ToString(3)+"。",title);
-            else if (MessageBox.Show("发现新版本 v"+latest+"，要打开 GitHub 发布页吗？",title,
-                        MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes) OpenReleases();
+            else {
+                anchor=Cursor.Position;
+                UpdateNotice(true);
+                card.SetUpdateStep(UpdateStep.Available);
+                card.Present(data,busy,anchor,tray.Text);
+            }
         }
 
         void Check(bool refreshed=false)
@@ -286,6 +359,10 @@ namespace CodexQuota
         async void Refresh()
         {
             if (busy || closed || exiting) return;
+            if(cleanupAttempts>0 && transfer==null && !installerOpen) {
+                if(UpdatePackage.CleanupPending()) cleanupAttempts--;
+                else cleanupAttempts=0;
+            }
             timer.Stop();
             busy=true;
             var now=DateTimeOffset.Now;
@@ -294,7 +371,7 @@ namespace CodexQuota
             var token=shutdown.Token;
             var result=await System.Threading.Tasks.Task.Run(() => Query.Read(token));
             if (closed) return;
-            if (exiting) { ExitThread(); return; }
+            if (exiting) { busy=false; if(transfer==null) ExitThread(); return; }
             data=result;
             busy=false;
             lastQuery=DateTimeOffset.Now;
@@ -311,7 +388,7 @@ namespace CodexQuota
 
         bool UpdateTip()
         {
-            string tip=data==null ? "ChatGPT · 查询中…" : data.Tip();
+            string tip=data==null ? Snapshot.TipHeader+"查询中…" : data.Tip();
             if (tip==tray.Text) return false;
             tray.Text=tip;
             return true;
@@ -342,6 +419,7 @@ namespace CodexQuota
                 stopRegistration.Unregister(null);
                 stopSignal.Dispose();
                 if (busy && !exiting) shutdown.Cancel();
+                if (transfer!=null) transfer.Cancel();
                 shutdown.Dispose();
                 SystemEvents.UserPreferenceChanged-=OnThemeChanged;
                 SystemEvents.DisplaySettingsChanged-=OnThemeChanged;

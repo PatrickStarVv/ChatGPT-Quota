@@ -1,4 +1,4 @@
-param([switch]$TestPackage)
+﻿param([switch]$TestPackage)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 
@@ -41,34 +41,44 @@ function Add-InstallerProperty([string]$Name,[string]$Value) {
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $build=Join-Path $PSScriptRoot 'build'
-    $exe=Get-Item -LiteralPath (Join-Path $build 'CodexQuota.exe')
-    $msi=Join-Path $build 'CodexQuota.msi'
+    $exe=Get-Item -LiteralPath (Join-Path $build 'ChatGPT-Quota.exe')
+    $msi=Join-Path $build 'ChatGPT-Quota.msi'
     $product='{15657FE8-F8CB-4C4E-B55B-C8B6A622D1CF}'
-    $component='{CE0DD975-BFCE-4889-BDC6-97E959EB290F}'
-    $startup='{32BD4994-54D1-4D5D-83CA-75063D464207}'
-    $desktop='{3787642E-75DB-4BAE-B7F4-B0CAEC69A82D}'
+    $component='{401AFB17-18CD-4994-8F1F-FD7707907603}'
+    $startup='{85642BB7-D344-4612-9D9D-B0959BC50CDC}'
+    $desktop='{48C27EA7-FB37-4B29-AE99-523D8B96BA31}'
     $desktopFolder='DesktopFolder'
-    $settings='Software\CodexQuotaTray'
+    $settings='Software\ChatGPT-Quota'
     $name='ChatGPT Quota'
-    $runName='CodexQuotaTray'
+    $runName='ChatGPT-Quota'
     if ($TestPackage) {
         $msi=Join-Path $build 'TestOnly.msi'
         $product='{62F901B6-71BC-48B3-A7B8-BEC3A94732F3}'
-        $component='{209F7A2A-9972-46C7-9638-5FFB973ACC70}'
-        $startup='{4CCBD0B0-44F2-430E-8390-35585CC64601}'
-        $desktop='{3FB61E44-826B-4589-ABCE-CD67E0B7FBB5}'
+        $component='{A1DF5EDB-2AE8-4753-96A6-C214B4FF405A}'
+        $startup='{8C1459ED-C2E8-43EB-93EE-9FDABE304844}'
+        $desktop='{8FD37A1E-CA6A-419A-899E-AF12C2302A40}'
         $desktopFolder='INSTALLDIR'
-        $settings='Software\CodexQuotaPackageTest'
-        $name='CodexQuotaPackageTest'
-        $runName='CodexQuotaTrayPackageTest'
+        $settings='Software\ChatGPTQuotaPackageTest'
+        $name='ChatGPTQuotaPackageTest'
+        $runName='ChatGPTQuotaTrayPackageTest'
     }
     $cab=Join-Path $build 'payload.cab'
-    & "$env:windir\System32\makecab.exe" /D CompressionType=MSZIP $exe.FullName $cab | Out-Null
-    if ($LASTEXITCODE) {throw 'Could not build the cabinet'}
+    # CAB members match MSI File identifiers, which cannot contain a hyphen.
+    $member=Join-Path $build 'WidgetExe'
+    Copy-Item -LiteralPath $exe.FullName -Destination $member
+    try {
+        & "$env:windir\System32\makecab.exe" /D CompressionType=MSZIP $member $cab | Out-Null
+        if ($LASTEXITCODE) {throw 'Could not build the cabinet'}
+    } finally { [IO.File]::Delete($member) }
     $installer=New-Object -ComObject WindowsInstaller.Installer
     $database=Invoke-InstallerMember $installer 'OpenDatabase' @($msi,3)
+    # Keep the same MSI code page as the initial 1.6.0 builds.
+    $codepageFile=Join-Path $build 'codepage.idt'
+    [IO.File]::WriteAllText($codepageFile,"`r`n`r`n936`t_ForceCodepage`r`n",[Text.Encoding]::ASCII)
+    try { Invoke-InstallerMember $database 'Import' @($build,'codepage.idt') }
+    finally { [IO.File]::Delete($codepageFile) }
     $summary=Invoke-InstallerMember $database 'SummaryInformation' @(16) 'GetProperty'
-    $properties=@{1=1252;2='Installation Database';3=$name;4='ChatGPT Quota';7='Intel;1033';9=([guid]::NewGuid().ToString('B').ToUpperInvariant());14=300;15=10;18='ChatGPT Quota Builder';19=2}
+    $properties=@{1=936;2='Installation Database';3=$name;4='ChatGPT Quota';7='Intel;1033';9=([guid]::NewGuid().ToString('B').ToUpperInvariant());14=300;15=10;18='ChatGPT Quota Builder';19=2}
     foreach ($id in $properties.Keys) { Invoke-InstallerMember $summary 'Property' @($id,$properties[$id]) 'SetProperty' }
     Invoke-InstallerMember $summary 'Persist'
     $tables=@'
@@ -89,7 +99,7 @@ CREATE TABLE ~Shortcut~ (~Shortcut~ CHAR(72) NOT NULL, ~Directory_~ CHAR(72) NOT
     Add-InstallerProperty 'ProductName' $name
     Add-InstallerProperty 'ProductLanguage' '1033'
     Add-InstallerProperty 'Manufacturer' 'ChatGPT Quota'
-    Add-InstallerProperty 'ProductVersion' '1.5.1'
+    Add-InstallerProperty 'ProductVersion' '1.6.0'
     Add-InstallerProperty 'ARPNOMODIFY' '1'
     Add-InstallerProperty 'ARPNOREPAIR' '1'
     Add-InstallerProperty 'ARPPRODUCTICON' 'Quota.ico'
@@ -97,21 +107,21 @@ CREATE TABLE ~Shortcut~ (~Shortcut~ CHAR(72) NOT NULL, ~Directory_~ CHAR(72) NOT
     Add-InstallerProperty 'SecureCustomProperties' 'INSTALLDIR;AUTOSTART;DESKTOPSHORTCUT'
     Add-InstallerRow 'Directory' 'Directory,DefaultDir' @('TARGETDIR','SourceDir')
     Add-InstallerRow 'Directory' 'Directory,Directory_Parent,DefaultDir' @('LocalAppDataFolder','TARGETDIR','.')
-    Add-InstallerRow 'Directory' 'Directory,Directory_Parent,DefaultDir' @('INSTALLDIR','LocalAppDataFolder','CODEXQ~1|CodexQuota')
+    Add-InstallerRow 'Directory' 'Directory,Directory_Parent,DefaultDir' @('INSTALLDIR','LocalAppDataFolder','CHATGP~1|ChatGPT-Quota')
     if (!$TestPackage) { Add-InstallerRow 'Directory' 'Directory,Directory_Parent,DefaultDir' @('DesktopFolder','TARGETDIR','.') }
     Add-InstallerRow 'Feature' 'Feature,Title,Display,Level,Attributes' @('Main',$name,1,1,0)
-    Add-InstallerRow 'Component' 'Component,ComponentId,Directory_,Attributes,KeyPath' @('App',$component,'INSTALLDIR',0,'CodexQuota.exe')
+    Add-InstallerRow 'Component' 'Component,ComponentId,Directory_,Attributes,KeyPath' @('App',$component,'INSTALLDIR',0,'WidgetExe')
     Add-InstallerRow 'Component' 'Component,ComponentId,Directory_,Attributes,Condition,KeyPath' @('Startup',$startup,'INSTALLDIR',4,'AUTOSTART = "1"','StartEntry')
     # Registry key path (4) + transitive (64) so upgrades can add or remove the shortcut.
     Add-InstallerRow 'Component' 'Component,ComponentId,Directory_,Attributes,Condition,KeyPath' @('DesktopLink',$desktop,'INSTALLDIR',68,'DESKTOPSHORTCUT = "1"','LinkSetting')
     Add-InstallerRow 'Registry' 'Registry,Root,Key,Name,Value,Component_' @('LinkSetting',1,$settings,'DesktopShortcut','#1','DesktopLink')
-    Add-InstallerRow 'Shortcut' 'Shortcut,Directory_,Name,Component_,Target,WkDir' @('QuotaLink',$desktopFolder,'CODEXQ~1|CodexQuota','DesktopLink','[#CodexQuota.exe]','INSTALLDIR')
+    Add-InstallerRow 'Shortcut' 'Shortcut,Directory_,Name,Component_,Target,WkDir' @('QuotaLink',$desktopFolder,'CHATGP~1|ChatGPT Quota','DesktopLink','[#WidgetExe]','INSTALLDIR')
     foreach ($part in 'App','Startup','DesktopLink') { Add-InstallerRow 'FeatureComponents' 'Feature_,Component_' @('Main',$part) }
-    Add-InstallerRow 'File' 'File,Component_,FileName,FileSize,Attributes,Sequence' @('CodexQuota.exe','App','CODEXQ~1.EXE|CodexQuota.exe',[int]$exe.Length,16384,1)
+    Add-InstallerRow 'File' 'File,Component_,FileName,FileSize,Attributes,Sequence' @('WidgetExe','App','CHATGP~1.EXE|ChatGPT-Quota.exe',[int]$exe.Length,16384,1)
     Add-InstallerRow 'Media' 'DiskId,LastSequence,Cabinet' @(1,1,'#payload.cab')
     $key='Software\Microsoft\Windows\CurrentVersion\Run'
-    if ($TestPackage) { $key='Software\CodexQuotaPackageTest' }
-    Add-InstallerRow 'Registry' 'Registry,Root,Key,Name,Value,Component_' @('StartEntry',1,$key,$runName,'"[#CodexQuota.exe]"','Startup')
+    if ($TestPackage) { $key=$settings }
+    Add-InstallerRow 'Registry' 'Registry,Root,Key,Name,Value,Component_' @('StartEntry',1,$key,$runName,'"[#WidgetExe]"','Startup')
     Add-InstallerRow '_Streams' 'Name,Data' @('payload.cab',(Get-Item -LiteralPath $cab))
     Add-InstallerRow 'Icon' 'Name,Data' @('Quota.ico',(Get-Item -LiteralPath (Join-Path $build 'program.ico')))
     $actions=@('CostInitialize','FileCost','CostFinalize','InstallValidate','InstallInitialize','ProcessComponents','UnpublishFeatures','RemoveRegistryValues','RemoveShortcuts','RemoveFiles','RemoveFolders','InstallFiles','CreateShortcuts','WriteRegistryValues','RegisterUser','RegisterProduct','PublishFeatures','PublishProduct','InstallFinalize')
