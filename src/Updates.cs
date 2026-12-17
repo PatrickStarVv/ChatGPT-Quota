@@ -57,6 +57,13 @@ namespace ChatGPTQuota
                 ? ParseTag(release.tag_name) : null;
         }
         internal static Version ParseRelease(string json) { return Stable(ReadRelease(json)); }
+        internal static Version ParseRelease(string json,out string notes)
+        {
+            var release=ReadRelease(json);
+            var version=Stable(release);
+            notes=version!=null ? ReleaseNotes.Format(release.body) : "";
+            return version;
+        }
 
         // Never take a command, filename or arbitrary download URL from the release body.
         internal static UpdatePackage SelectPackage(string json,Version wanted)
@@ -143,12 +150,12 @@ namespace ChatGPTQuota
             return json;
         }
 
-        internal static Version Fetch()
+        internal static Version Fetch(out string notes)
         {
             try {
                 using(var timeout=new CancellationTokenSource(12000))
-                    return ParseRelease(Latest(timeout.Token));
-            } catch(Exception) {return null;}
+                    return ParseRelease(Latest(timeout.Token),out notes);
+            } catch(Exception) {notes="";return null;}
         }
 
         internal static UpdatePackage Download(Version wanted, CancellationToken token, Action<int> progress)

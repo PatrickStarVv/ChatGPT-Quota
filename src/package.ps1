@@ -99,7 +99,7 @@ CREATE TABLE ~Shortcut~ (~Shortcut~ CHAR(72) NOT NULL, ~Directory_~ CHAR(72) NOT
     Add-InstallerProperty 'ProductName' $name
     Add-InstallerProperty 'ProductLanguage' '1033'
     Add-InstallerProperty 'Manufacturer' 'ChatGPT Quota'
-    Add-InstallerProperty 'ProductVersion' '1.6.0'
+    Add-InstallerProperty 'ProductVersion' '1.6.1'
     Add-InstallerProperty 'ARPNOMODIFY' '1'
     Add-InstallerProperty 'ARPNOREPAIR' '1'
     Add-InstallerProperty 'ARPPRODUCTICON' 'Quota.ico'

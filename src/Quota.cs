@@ -13,6 +13,7 @@ namespace ChatGPTQuota
 {
     internal sealed class QuotaWindow
     {
+        internal const int FiveHours=300, Week=10080;
         public double? usedPercent { get; set; }
         public int? windowDurationMins { get; set; }
         public long? resetsAt { get; set; }
@@ -26,7 +27,7 @@ namespace ChatGPTQuota
         {
             get {
                 int m = windowDurationMins ?? 0;
-                if (m == 10080) return "周额度";
+                if (m == Week) return "周额度";
                 if (m <= 0) return "本期额度";
                 if (m % 1440 == 0) return (m / 1440) + "天";
                 if (m % 60 == 0) return (m / 60) + "小时";
@@ -167,6 +168,32 @@ namespace ChatGPTQuota
         public string Error;
         public int Remaining { get { return Windows.Min(w => w.Remaining); } }
 
+        // The server can return the two windows in either order, independently of the plan name.
+        internal bool HasTrayChoice
+        {
+            get {
+                return Error==null && Windows.Length==2 &&
+                    Windows.Any(w=>w.windowDurationMins==QuotaWindow.FiveHours) &&
+                    Windows.Any(w=>w.windowDurationMins==QuotaWindow.Week);
+            }
+        }
+
+        internal static int TrayPeriod(object saved)
+        {
+            return saved is int && (int)saved==QuotaWindow.Week ? QuotaWindow.Week : QuotaWindow.FiveHours;
+        }
+
+        internal int TrayRemaining(int minutes)
+        {
+            if(Error!=null || Windows.Length==0) return -1;
+            if(HasTrayChoice) {
+                int selected=TrayPeriod(minutes);
+                foreach(var window in Windows)
+                    if(window.windowDurationMins==selected) return window.Remaining;
+            }
+            return Remaining;
+        }
+
         public static Snapshot Parse(Response data)
         {
             Bucket b = null;
@@ -262,7 +289,7 @@ namespace ChatGPTQuota
             stop.ThrowIfCancellationRequested();
             var json = new JavaScriptSerializer();
             p.StandardInput.AutoFlush = true;
-                p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""chatgpt_quota_tray"",""title"":""ChatGPT Quota"",""version"":""1.6.0""}}}");
+                p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""chatgpt_quota_tray"",""title"":""ChatGPT Quota"",""version"":""1.6.1""}}}");
             var clock = Stopwatch.StartNew();
             for (;;) {
                 int timeout = 25000 - (int)clock.ElapsedMilliseconds;

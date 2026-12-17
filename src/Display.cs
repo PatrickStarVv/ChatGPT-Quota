@@ -228,11 +228,12 @@ namespace ChatGPTQuota
         const int Wide = 316;
         const int Row = 102;
         const int UpdateHeight = 40;
+        const int NotesLeft = 139, NotesWidth = 64, ActionLeft = 209, ActionRight = 296;
         int FooterTop { get { return UpdateTop + (HasUpdate ? UpdateHeight : 0); } }
         int Tall { get { return FooterTop + 52; } }
         float scale;
         bool dark;
-        enum Target { None, Refresh, Update }
+        enum Target { None, Refresh, Notes, Update }
         Target hover;
         public static readonly int[] Choices = { 1, 2, 5, 10, 15, 30 };
         public int Minutes { get; private set; }
@@ -241,6 +242,8 @@ namespace ChatGPTQuota
         UpdateStep step;
         int percent;
         bool UpdateEnabled { get { return HasUpdate && step!=UpdateStep.Verifying && step!=UpdateStep.Installing; } }
+        bool ShowNotes { get { return HasUpdate && step==UpdateStep.Available; } }
+        int ActionStart { get { return step==UpdateStep.Downloading ? 240 : ActionLeft; } }
         string UpdateText {
             get {
                 switch (step) {
@@ -266,16 +269,18 @@ namespace ChatGPTQuota
         }
         internal void SetUpdateStep(UpdateStep value,int progress=0)
         {
+            if ((step!=value || !HasUpdate) && (hover==Target.Update || hover==Target.Notes)) SetHover(Target.None);
             step=value;
             percent=Math.Max(0,Math.Min(100,progress));
-            if (!UpdateEnabled && hover==Target.Update) SetHover(Target.None);
             DescribeUpdate();
             Invalidate();
         }
         void DescribeUpdate()
         {
-            AccessibleDescription=HasUpdate ? UpdateText+(UpdateEnabled ? "，按 U "+UpdateAction : "") : null;
+            AccessibleDescription=HasUpdate ? UpdateText+(ShowNotes ? "，按 L 查看更新日志" : "")+
+                (UpdateEnabled ? "，按 U "+UpdateAction : "") : null;
         }
+        internal event Action UpdateNotesClicked;
         internal event Action UpdateClicked;
         bool HasUpdate { get { return !String.IsNullOrEmpty(UpdateVersion); } }
         int UpdateTop { get { return 56 + (data==null ? 1 : Math.Max(1,data.Windows.Length))*Row; } }
@@ -300,6 +305,10 @@ namespace ChatGPTQuota
             KeyDown += delegate(object s, KeyEventArgs e) {
                 if (e.KeyCode == Keys.Escape) Hide();
                 if (!busy && (e.KeyCode == Keys.F5 || e.KeyCode == Keys.Enter)) refresh();
+                if (e.KeyData == Keys.L && ShowNotes && UpdateNotesClicked!=null) {
+                    e.SuppressKeyPress=true;
+                    UpdateNotesClicked();
+                }
                 if (e.KeyCode == Keys.U && UpdateEnabled && UpdateClicked!=null) {
                     e.SuppressKeyPress=true;
                     UpdateClicked();
@@ -331,8 +340,10 @@ namespace ChatGPTQuota
         }
         Target ButtonAt(Point p)
         {
-            if (UpdateEnabled && p.X>=(step==UpdateStep.Downloading ? 240 : 20)*scale && p.X<296*scale &&
-                p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale) return Target.Update;
+            if (UpdateEnabled && p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale) {
+                if (ShowNotes && p.X>=NotesLeft*scale && p.X<(NotesLeft+NotesWidth)*scale) return Target.Notes;
+                if (p.X>=ActionStart*scale && p.X<ActionRight*scale) return Target.Update;
+            }
             if (!busy && p.X>=205*scale && p.X<297*scale &&
                 p.Y>=(FooterTop+10)*scale && p.Y<(FooterTop+42)*scale) return Target.Refresh;
             return Target.None;
@@ -341,6 +352,7 @@ namespace ChatGPTQuota
         {
             var button=ButtonAt(p);
             if (button==Target.Refresh) refresh();
+            if (button==Target.Notes && UpdateNotesClicked!=null) UpdateNotesClicked();
             if (button==Target.Update && UpdateClicked!=null) UpdateClicked();
         }
         void SetHover(Target value)
@@ -435,14 +447,21 @@ namespace ChatGPTQuota
                 int y=UpdateTop;
                 bool error=step==UpdateStep.Failed || step==UpdateStep.Rejected;
                 Color link=error ? Art.Level(0,!dark) : dark ? accent : Color.FromArgb(0,105,78);
-                Art.Box(g,Color.FromArgb(hover==Target.Update ? 42 : 23,link),20,y,276,30,8);
-                Write(g,UpdateText,link,12,29,y,177,30,true);
+                Art.Box(g,Color.FromArgb(23,link),20,y,276,30,8);
+                Write(g,UpdateText,link,12,29,y,ShowNotes ? NotesLeft-29 : 177,30,true);
+                if (ShowNotes) {
+                    if (hover==Target.Notes) Art.Box(g,Color.FromArgb(23,link),NotesLeft,y,NotesWidth,30,6);
+                    Write(g,"更新日志",link,12,NotesLeft,y,NotesWidth,30,align:StringAlignment.Center);
+                    using (var pen=new Pen(Color.FromArgb(88,link),1))
+                        g.DrawLine(pen,ActionLeft-3,y+8,ActionLeft-3,y+22);
+                }
+                if (hover==Target.Update) Art.Box(g,Color.FromArgb(23,link),ActionStart,y,ActionRight-ActionStart,30,8);
                 if (step==UpdateStep.Downloading) {
                     Art.Box(g,Color.FromArgb(54,link),118,y+13,109,4,2);
                     Art.Box(g,link,118,y+13,109*percent/100f,4,2);
                 }
                 bool arrow=step==UpdateStep.Available && !ManualUpdate;
-                Write(g,UpdateAction,link,12,209,y,arrow?60:77,30,true,StringAlignment.Far);
+                Write(g,UpdateAction,link,12,ActionStart,y,ActionRight-ActionStart-(arrow?20:0),30,true,StringAlignment.Center);
                 if (arrow) using (var pen=new Pen(link,1.5f)) {
                     pen.StartCap=pen.EndCap=LineCap.Round;
                     g.DrawLine(pen,277,y+9,277,y+17);

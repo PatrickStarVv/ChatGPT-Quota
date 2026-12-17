@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("ChatGPT Quota 安装程序")]
 [assembly: AssemblyProduct("ChatGPT Quota")]
-[assembly: AssemblyVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.6.1.0")]
 
 namespace ChatGPTQuotaSetup
 {
@@ -22,7 +22,7 @@ namespace ChatGPTQuotaSetup
         const string Product = "{15657FE8-F8CB-4C4E-B55B-C8B6A622D1CF}";
         const string LegacyComponent = "{CE0DD975-BFCE-4889-BDC6-97E959EB290F}";
         const string AppComponent = "{401AFB17-18CD-4994-8F1F-FD7707907603}";
-        const string Release = "1.6.0";
+        const string Release = "1.6.1";
         const string DisplayName = "ChatGPT Quota";
         const string AppId = "ChatGPT-Quota";
         const string AppName = AppId+".exe";
@@ -144,6 +144,7 @@ namespace ChatGPTQuotaSetup
         readonly string desktopFolder;
         readonly bool canInstall;
         readonly float scale;
+        readonly int notesHeight;
         bool busy;
 
         const int Edge=26, Wide=484, RightEdge=Wide-Edge;
@@ -167,6 +168,16 @@ namespace ChatGPTQuotaSetup
             // Leave room for the label's built-in text padding.
             var note=Add(new Label {ForeColor=muted,TextAlign=ContentAlignment.MiddleLeft},text,Edge,y,RightEdge-Edge,22,9);
             note.Left-=Pixels(3);
+        }
+        int AddReleaseNotes()
+        {
+            string notes=ChatGPTQuota.ReleaseNotes.Embedded();
+            if(String.IsNullOrWhiteSpace(notes)) return 0;
+            Caption("更新日志",Edge-4,103,RightEdge-Edge,24,10,true,ForeColor);
+            int available=Math.Min(Pixels(100),Screen.FromControl(this).WorkingArea.Height-Height-Pixels(64));
+            var body=ChatGPTQuota.ReleaseNotes.AddBody(this,notes,Pixels(Edge),Pixels(131),
+                ClientSize.Width-2*Pixels(Edge),Math.Max(1,available),new Font("Microsoft YaHei UI",9.5f));
+            return 50+(int)Math.Ceiling(body.Height/scale);
         }
         void UpdatePathTip()
         {
@@ -225,44 +236,46 @@ namespace ChatGPTQuotaSetup
             };
             string versions=upgrade ? "v"+version+" → v"+Release : "v"+Release+(installed && canInstall ? "   已安装" : "");
             Caption("任务栏额度小组件   ·   "+versions,81,54,380,22,9,false,muted);
-            Caption("安装位置",Edge-4,103,432,24,10,true,ForeColor);
-            Add(path,migrate ? MigrationFolder(location) : location,Edge,137,chooseFolder?344:RightEdge-Edge,29);
+            notesHeight=canInstall ? AddReleaseNotes() : 0;
+            if(notesHeight>0) ClientSize=new Size(Pixels(Wide),Pixels(348+notesHeight));
+            Caption("安装位置",Edge-4,103+notesHeight,432,24,10,true,ForeColor);
+            Add(path,migrate ? MigrationFolder(location) : location,Edge,137+notesHeight,chooseFolder?344:RightEdge-Edge,29);
             path.AutoSize=false;
             path.Height=Pixels(29);
             path.ReadOnly=!chooseFolder;
             path.TextChanged+=delegate { UpdatePathTip(); };
             UpdatePathTip();
             if (chooseFolder) {
-                Add(browse,"浏览…",RightEdge-79,136,79,31,9);
+                Add(browse,"浏览…",RightEdge-79,136+notesHeight,79,31,9);
                 Style(browse,false);
                 browse.Click+=Browse;
-                Add(startup,"开机自启",Edge,174,RightEdge-Edge,24);
+                Add(startup,"开机自启",Edge,174+notesHeight,RightEdge-Edge,24);
                 startup.Checked=!migrate || StartupEnabled(RunKey,LegacySetting,Path.Combine(location,LegacyName));
             }
             if (canInstall) {
-                Add(desktop,links.Conflict?"无法创建桌面快捷方式，已有文件会保留":"创建桌面快捷方式",Edge,chooseFolder?201:182,RightEdge-Edge,24);
+                Add(desktop,links.Conflict?"无法创建桌面快捷方式，已有文件会保留":"创建桌面快捷方式",Edge,(chooseFolder?201:182)+notesHeight,RightEdge-Edge,24);
                 desktop.Enabled=!links.Conflict;
                 desktop.Checked=desktop.Enabled && links.Selected;
-                Add(launch,upgrade?"更新后启动":"安装后启动",Edge,chooseFolder?228:213,RightEdge-Edge,24);
+                Add(launch,upgrade?"更新后启动":"安装后启动",Edge,(chooseFolder?228:213)+notesHeight,RightEdge-Edge,24);
                 launch.Checked=true;
                 Note(migrate ? "本次更新会自动卸载旧版，保留原有设置。" :
                      installed ? actionName+"时自动退出，保留原有设置。" :
-                     "仅为当前用户安装，沿用 ChatGPT 登录状态。",chooseFolder?254:247);
+                     "仅为当前用户安装，沿用 ChatGPT 登录状态。",(chooseFolder?254:247)+notesHeight);
             } else {
                 Note("已安装 v"+version+"，请使用对应版本的安装包。",189);
                 Note("卸载时会自动退出小组件。",220);
             }
             if (installed) {
-                Add(remove,"卸载",Edge,298,76,34);
+                Add(remove,"卸载",Edge,298+notesHeight,76,34);
                 Style(remove,false);
                 remove.ForeColor=Color.FromArgb(169,50,54);
                 remove.Click+=Execute;
             }
-            Add(cancel,"取消",RightEdge-(canInstall?212:94),298,94,34);
+            Add(cancel,"取消",RightEdge-(canInstall?212:94),298+notesHeight,94,34);
             Style(cancel,false);
             cancel.Click+=delegate {Close();};
             if (canInstall) {
-                Add(action,actionName,RightEdge-108,298,108,34,10,true);
+                Add(action,actionName,RightEdge-108,298+notesHeight,108,34,10,true);
                 Style(action,true);
                 action.Click+=Execute;
             }
@@ -277,7 +290,8 @@ namespace ChatGPTQuotaSetup
             using (var rule=new SolidBrush(Color.FromArgb(226,231,235))) {
                 int width=ClientSize.Width-2*Pixels(Edge);
                 g.FillRectangle(rule,Pixels(Edge),Pixels(93),width,Pixels(1));
-                g.FillRectangle(rule,Pixels(Edge),Pixels(283),width,Pixels(1));
+                if(notesHeight>0) g.FillRectangle(rule,Pixels(Edge),Pixels(93+notesHeight),width,Pixels(1));
+                g.FillRectangle(rule,Pixels(Edge),Pixels(283+notesHeight),width,Pixels(1));
             }
             g.ScaleTransform(scale,scale);
             g.SmoothingMode=SmoothingMode.AntiAlias;
@@ -514,6 +528,7 @@ namespace ChatGPTQuotaSetup
                 CopyPreference(source,target,"UpdateCheckDays",new[]{0,1,7});
                 target.DeleteValue("LastUpdateCheck",false);
                 target.DeleteValue("LatestVersion",false);
+                target.DeleteValue("LatestNotes",false);
             }
             ClearSettings(oldKey);
         }
@@ -539,7 +554,7 @@ namespace ChatGPTQuotaSetup
             // Only remove preferences owned by the widget, after Windows Installer commits.
             using(var settings=Registry.CurrentUser.OpenSubKey(subkey,true)) {
                 if(settings==null) return;
-                foreach(string value in new[]{"RefreshMinutes","UpdateCheckDays","LastUpdateCheck","LatestVersion","DesktopShortcut"})
+                foreach(string value in new[]{"RefreshMinutes","TrayWindowMinutes","UpdateCheckDays","LastUpdateCheck","LatestVersion","LatestNotes","DesktopShortcut"})
                     settings.DeleteValue(value,false);
                 if(settings.ValueCount!=0 || settings.SubKeyCount!=0) return;
             }
@@ -621,7 +636,7 @@ namespace ChatGPTQuotaSetup
                     if (current!=null) Console.WriteLine("Detected directory: "+InstalledFolder(NeedsMigration(current)));
                     return 0;
                 }
-                foreach(string state in new[]{null,"1.5.1",Release}) {
+                foreach(string state in new[]{null,"1.5.1","1.6.0",Release}) {
                     using (var f=new Setup(state,NeedsMigration(state)?@"D:\CodexQuota":DefaultFolder(),Path.GetFullPath(@"build\preview-desktop"))) {
                         f.CreateControl();
                         foreach(Control child in f.Controls) {var handle=child.Handle;}
@@ -641,7 +656,9 @@ namespace ChatGPTQuotaSetup
                         }
                         using(var bmp=new Bitmap(f.Width,f.Height)) {
                             f.DrawToBitmap(bmp,new Rectangle(0,0,f.Width,f.Height));
-                            bmp.Save(state==null?"build\\install.png":state==Release?"build\\maintenance.png":"build\\update.png",System.Drawing.Imaging.ImageFormat.Png);
+                            string name=state==null ? "install" : state==Release ? "maintenance" :
+                                NeedsMigration(state) ? "update" : "upgrade";
+                            bmp.Save("build\\"+name+".png",System.Drawing.Imaging.ImageFormat.Png);
                         }
                     }
                 }
