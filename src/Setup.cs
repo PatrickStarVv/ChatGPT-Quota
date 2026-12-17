@@ -92,10 +92,10 @@ namespace ChatGPTQuotaSetup
 
         internal sealed class DesktopLinks
         {
-            readonly string current,legacy,preview,previousExe;
-            readonly bool ownsCurrent,ownsLegacy,ownsPreview,otherConflict;
+            readonly string current,previous,previousExe;
+            readonly bool ownsCurrent,ownsPrevious,otherConflict,legacy;
             internal readonly bool Conflict;
-            internal bool Selected { get { return ownsCurrent || ownsLegacy || ownsPreview; } }
+            internal bool Selected { get { return ownsCurrent || ownsPrevious; } }
 
             static bool Occupied(string link,bool owned)
             {
@@ -107,13 +107,14 @@ namespace ChatGPTQuotaSetup
                 if(String.IsNullOrEmpty(folder)) { Conflict=true; return; }
                 previousExe=installedExe;
                 current=Path.Combine(folder,DisplayName+".lnk");
-                legacy=Path.Combine(folder,"CodexQuota.lnk");
-                preview=Path.Combine(folder,"ChatGPT 额度.lnk");
                 ownsCurrent=TargetsWidget(current,previousExe);
-                ownsLegacy=TargetsWidget(legacy,previousExe);
-                ownsPreview=TargetsWidget(preview,previousExe);
                 Conflict=Occupied(current,ownsCurrent);
-                otherConflict=Occupied(legacy,ownsLegacy) || Occupied(preview,ownsPreview);
+                if(installedExe==null) return;
+                // Each executable had only one previous shortcut name.
+                legacy=String.Equals(Path.GetFileName(installedExe),LegacyName,StringComparison.OrdinalIgnoreCase);
+                previous=Path.Combine(folder,legacy ? "CodexQuota.lnk" : "ChatGPT 额度.lnk");
+                ownsPrevious=TargetsWidget(previous,previousExe);
+                otherConflict=Occupied(previous,ownsPrevious);
             }
 
             internal string Options(bool uninstall,bool selected)
@@ -125,9 +126,8 @@ namespace ChatGPTQuotaSetup
             // The previous target may be in a different folder. Never match by link name alone.
             internal void Finish(bool uninstall,bool selected)
             {
-                if(ownsLegacy && TargetsWidget(legacy,previousExe)) File.Delete(legacy);
-                // Keep a working preview shortcut if a different file occupies the new name.
-                if(ownsPreview && (uninstall || !Conflict) && TargetsWidget(preview,previousExe)) File.Delete(preview);
+                // A legacy target is retired. Keep a working link if its new name is occupied.
+                if(ownsPrevious && (legacy || uninstall || !Conflict) && TargetsWidget(previous,previousExe)) File.Delete(previous);
                 if((uninstall || !selected) && ownsCurrent && TargetsWidget(current,previousExe)) File.Delete(current);
             }
         }
@@ -624,18 +624,12 @@ namespace ChatGPTQuotaSetup
         }
 
         [STAThread]
-        static int Main(string[] args)
+        static int Main()
         {
             try {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 #if PREVIEW
-                if(args.Length==1 && args[0]=="--detect") {
-                    string current=InstalledVersion();
-                    Console.WriteLine("Detected version: "+current);
-                    if (current!=null) Console.WriteLine("Detected directory: "+InstalledFolder(NeedsMigration(current)));
-                    return 0;
-                }
                 foreach(string state in new[]{null,"1.5.1","1.6.0",Release}) {
                     using (var f=new Setup(state,NeedsMigration(state)?@"D:\CodexQuota":DefaultFolder(),Path.GetFullPath(@"build\preview-desktop"))) {
                         f.CreateControl();
