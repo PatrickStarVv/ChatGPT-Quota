@@ -4,6 +4,8 @@ Push-Location -LiteralPath (Join-Path $PSScriptRoot 'src')
 try {
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $common = @('/nologo','/optimize+','/codepage:65001','/win32manifest:app.manifest','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','Quota.cs','Display.cs','SetupArt.cs','Updates.cs','UpdatePackage.cs')
+    $notes = @('ReleaseNotes.cs','/resource:..\.github\release-notes.md,release-notes.md')
+    $common += $notes
     [void][System.IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot 'src\build'))
     if ($Release) {
         $pub = [Convert]::FromBase64String($env:UPDATE_PUBLIC_KEY)
@@ -35,6 +37,7 @@ try {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\package.ps1
     if ($LASTEXITCODE) {throw 'MSI build failed'}
     $common=@('/nologo','/optimize+','/codepage:65001','/win32manifest:app.manifest','/win32icon:build\setup.ico','/resource:..\LICENSE,LICENSE','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','Setup.cs','SetupArt.cs')
+    $common += $notes
     & $compiler /target:exe /define:PREVIEW /out:build\SetupPreview.exe @common
     if ($LASTEXITCODE) {throw 'Preview build failed'}
     & .\build\SetupPreview.exe
