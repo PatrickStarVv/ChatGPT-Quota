@@ -6,7 +6,7 @@
 
 ## 使用
 
-先登录 ChatGPT 桌面应用，再运行安装包。可勾选「开机自启」和「创建桌面快捷方式」。
+小组件通过本机已登录的 ChatGPT 桌面客户端查询额度。
 
 | 操作 | 功能 |
 | --- | --- |
@@ -71,4 +71,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 </details>
 
-独立社区项目，与 OpenAI 无隶属关系。© 2026 PatrickStarVv · [GPL-3.0-only](LICENSE)
+© 2026 PatrickStarVv · [GPL-3.0-only](LICENSE)
