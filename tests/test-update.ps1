@@ -5,7 +5,7 @@ try {
     $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $client=New-Object -ComObject WindowsInstaller.Installer
     $testId='{62F901B6-71BC-48B3-A7B8-BEC3A94732F3}'
-    # Give each run private test keys, including the same-version Preview 8 fixture.
+    # Give each run private test keys, including the older 1.6 shortcut fixture.
     $runId=[Guid]::NewGuid().ToString('N')
     $settings='Software\ChatGPTQuotaPackageTest'+$runId
     $oldSettings='Software\CodexQuotaPackageTest'+$runId
@@ -18,7 +18,7 @@ try {
     Copy-Item -LiteralPath .\build\program.ico -Destination $bin
     $pkg=(Get-Content -Raw -Encoding UTF8 -LiteralPath .\package.ps1).Replace('Software\ChatGPTQuotaPackageTest',$settings)
     if (!$pkg.Contains($settings)) {throw 'Test registry isolation failed'}
-    $compilerArgs=@('/nologo','/codepage:65001','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','ReleaseNotes.cs','/resource:..\.github\release-notes.md,release-notes.md')
+    $compilerArgs=@('/nologo','/codepage:65001','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll')
     $exe=Join-Path $bin 'ChatGPT-Quota.exe'
     $legacyExe=Join-Path $bin 'CodexQuota.exe'
     $testPackage=Join-Path $fixture 'package.ps1'
@@ -43,13 +43,13 @@ try {
     if ($LASTEXITCODE) { throw 'Legacy MSI failed' }
     Copy-Item -LiteralPath $msi -Destination $oldMsi -Force
     $tray=(Get-Content -Raw -Encoding UTF8 -LiteralPath .\Tray.cs).Replace('Local\ChatGPTQuotaTray.v1','Local\ChatGPTQuotaTray.UpdateTest').Replace('tray.Visible=true;', 'tray.Visible=false;').Replace('Query.Read(token)', 'new Snapshot { Error="Test" }').Replace('Software\ChatGPT-Quota',$settings)
-    $tray=$tray.Replace('int cleanupAttempts=3;', 'int cleanupAttempts=0;')
-    if(!$tray.Contains($settings) -or $tray.Contains('Query.Read(') -or !$tray.Contains('new Snapshot { Error="Test" }') -or $tray.Contains('tray.Visible=true;') -or !$tray.Contains('Local\ChatGPTQuotaTray.UpdateTest') -or !$tray.Contains('int cleanupAttempts=0;')) {throw 'Test isolation failure'}
+    if(!$tray.Contains($settings) -or $tray.Contains('Query.Read(') -or !$tray.Contains('new Snapshot { Error="Test" }') -or $tray.Contains('tray.Visible=true;') -or !$tray.Contains('Local\ChatGPTQuotaTray.UpdateTest')) {throw 'Test isolation failure'}
     Set-Content -LiteralPath $source -Encoding UTF8 -Value $tray
-    & $compiler /target:winexe /win32icon:build\widget.ico "/out:$exe" @compilerArgs $source /define:NO_UPDATE_CHECK Quota.cs Display.cs SetupArt.cs Updates.cs UpdatePackage.cs
+    & $compiler /target:winexe /win32icon:build\widget.ico "/out:$exe" @compilerArgs $source /define:NO_UPDATE_CHECK Quota.cs Display.cs SetupArt.cs Updates.cs
     if ($LASTEXITCODE) { throw 'Tray build failed' }
-    # Keep the same product, version, component IDs and executable. Only the shortcut name changes.
-    $previewPkg=$pkg.Replace('CHATGP~1|ChatGPT Quota','CHATGP~1|ChatGPT 额度')
+    # Model 1.6 with the same product and executable, and the earlier shortcut name.
+    $previewPkg=$pkg -replace "'ProductVersion' '[0-9.]+'","'ProductVersion' '1.6.0'"
+    $previewPkg=$previewPkg.Replace('CHATGP~1|ChatGPT Quota','CHATGP~1|ChatGPT 额度')
     if ($previewPkg -ceq $pkg -or !$previewPkg.Contains($settings)) {throw 'Preview shortcut fixture missing'}
     $previewDir=Join-Path $fixture 'preview'
     [void][IO.Directory]::CreateDirectory($previewDir)

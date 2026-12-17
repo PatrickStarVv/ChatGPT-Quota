@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -270,16 +269,9 @@ namespace ChatGPTQuota
                    Updates.ParseTag("v1.2.3.4")==null && Updates.ParseTag("v1.2.3-rc1")==null,"reject invalid version tags");
             const string release=@"{""tag_name"":""v1.10.0"",""draft"":false,""prerelease"":false}";
             Expect(Updates.ParseRelease(release)==latest,"stable GitHub release");
-            string notes;
-            string signed=Fixture(new string('a',512),3).Replace("notes","- **第一条**\\n- 第二条");
-            Expect(Updates.ParseRelease(signed,out notes)==new Version(1,6,0) && notes=="• 第一条\r\n• 第二条",
-                   "visible plain text only, no signature or Markdown");
-            Expect(ReleaseNotes.FromCache("1.6.0","1.6.0\n"+notes)==notes &&
-                   ReleaseNotes.FromCache("1.6.1","1.6.0\n"+notes)=="","ignore stale notes after version changes");
-            Expect(Updates.ParseRelease(signed.Replace("false","true"),out notes)==null && notes=="" &&
-                   Updates.ParseRelease(release,out notes)==latest && notes=="","ignore draft or absent notes");
-            Expect(ReleaseNotes.Embedded().Length>0 && ReleaseNotes.Format(new string('x',9000)).Length<=8001,
-                   "offline changelog present and remote text bounded");
+            Expect(Updates.Page=="https://github.com/PatrickStarVv/ChatGPT-Quota/releases/latest" &&
+                   Updates.ParseRelease(release.Replace("{","{\"body\":\"ignored\",\"assets\":[],")).Equals(latest),
+                   "stable release needs only a version and opens a fixed GitHub page");
             Expect(Updates.ParseRelease(release.Replace("false,","true,"))==null &&
                    Updates.ParseRelease(release.Replace("false}","true}"))==null,"ignore drafts and prereleases");
             Expect(Updates.ParseRelease("{}")==null && Updates.ParseRelease(@"{""tag_name"":""v1.10.0""}")==null &&
@@ -296,111 +288,6 @@ namespace ChatGPTQuota
             }
             Expect(!Updates.Due(0,42,0) && !Updates.Due(last,last-1,0) && !Updates.Due(last,last+30*86400L,0),
                    "skip all automatic checks when disabled");
-        }
-
-        static void Reject<T>(Action action,string label) where T:Exception
-        {
-            try {action();}
-            catch(T) {Expect(true,label);return;}
-            throw new Exception("Unexpected success: "+label);
-        }
-
-        static string Fixture(string signature,int size)
-        {
-            return new JavaScriptSerializer().Serialize(new {
-                tag_name="v1.6.0", draft=false, prerelease=false,
-                body="notes\n\n<!-- ChatGPTQuota-RSA-v1 "+signature+" -->",
-                assets=new[]{new { id=123L, state="uploaded", size=size,
-                    name="ChatGPT-Quota-Setup-v1.6.0.exe", browser_download_url="https://example.org/ignore" }}
-            });
-        }
-        static void CheckSecurity()
-        {
-            string path=Path.Combine(Path.GetTempPath(),"Quota Test","ChatGPT-Quota-Setup.exe");
-            var start=UpdatePackage.InstallerStartInfo(path);
-            Expect(start.FileName==path && start.WorkingDirectory==Path.GetDirectoryName(path) &&
-                   start.UseShellExecute && start.Verb=="open" && start.ErrorDialog && start.Arguments=="",
-                   "Windows installer prompts enabled for the verified path");
-            using(var card=new Card(delegate{})) {
-                card.UpdateVersion="1.10.0";
-                card.SetUpdateStep(UpdateStep.NotStarted);
-                Expect(card.AccessibleDescription.Contains("安装程序未启动") && card.AccessibleDescription.Contains("重试启动"),
-                       "launch failure offers explicit retry instead of another download");
-            }
-            var v=new Version(1,6,0);
-            using(var key=new RSACng(3072))
-            using(var input=new MemoryStream(new byte[]{1,2,3})) {
-                var pub=key.ExportParameters(false).Modulus;
-                var sig=key.SignData(UpdatePackage.Message(input,v),HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
-                Expect(UpdatePackage.Verify(input,v,sig,pub),"signed bytes accepted");
-                Expect(!UpdatePackage.Verify(input,new Version(1,6,1),sig,pub),"reject relabeled package");
-                input.Position=1;input.WriteByte(0);
-                Expect(!UpdatePackage.Verify(input,v,sig,pub),"one changed byte rejected");
-                input.Position=1;input.WriteByte(2);
-                sig[7]^=1;
-                Expect(!UpdatePackage.Verify(input,v,sig,pub),"forged signature rejected");
-                Expect(!UpdatePackage.Verify(input,v,new byte[0],pub),"empty signature rejected");
-                var text=Fixture(Convert.ToBase64String(sig),3);
-                using(var offer=Updates.SelectPackage(text,v))
-                using(var same=Updates.SelectPackage(text,v))
-                using(var changed=new UpdatePackage(v,456,3,sig))
-                using(var other=new UpdatePackage(v,123,3,new byte[384])) {
-                    Expect(offer.Source.AbsoluteUri=="https://api.github.com/repositories/1495769106/releases/assets/123","fixed repository asset API");
-                    Expect(offer.Matches(same) && !offer.Matches(null) && !offer.Matches(changed) &&
-                           !offer.Matches(other),"reuse only the identical signed release for retry");
-                }
-                Reject<CryptographicException>(()=>Updates.SelectPackage(text.Replace("RSA-v1","RSA-v2"),v),"missing signature");
-                Reject<CryptographicException>(()=>Updates.SelectPackage(Fixture("invalid",3),v),"malformed signature");
-                Reject<InvalidDataException>(()=>Updates.SelectPackage(text.Replace("Setup-v","Other-v"),v),"wrong asset name");
-                Reject<InvalidDataException>(()=>Updates.SelectPackage(text.Replace("uploaded","new"),v),"incomplete release");
-                Reject<InvalidDataException>(()=>Updates.SelectPackage(text,new Version(1,6,1)),"changed offer");
-                Reject<InvalidDataException>(()=>Updates.SelectPackage(Fixture(Convert.ToBase64String(sig),Updates.MaxBytes+1),v),"excessive size");
-                Reject<InvalidDataException>(()=>Updates.SelectPackage(text,new Version(0,0,0)),"no downgrade");
-                using(var f=Updates.SelectPackage(text,v)) {
-                    Reject<OperationCanceledException>(()=>f.Stage(input,new CancellationToken(true),delegate{}),"cancel transfer");
-                }
-                using(var f=Updates.SelectPackage(text,v))
-                using(var bad=new MemoryStream(new byte[4])) {
-                    Reject<InvalidDataException>(()=>f.Stage(bad,CancellationToken.None,delegate{}),"too many bytes");
-                }
-                using(var f=Updates.SelectPackage(text,v))
-                using(var bad=new MemoryStream(new byte[2])) {
-                    Reject<InvalidDataException>(()=>f.Stage(bad,CancellationToken.None,delegate{}),"truncated download");
-                }
-            }
-            Expect(Updates.AllowedRedirect(new Uri("https://release-assets.githubusercontent.com/a")) &&
-                !Updates.AllowedRedirect(new Uri("http://release-assets.githubusercontent.com/a")) &&
-                !Updates.AllowedRedirect(new Uri("https://release-assets.githubusercontent.com.invalid/a")) &&
-                !Updates.AllowedRedirect(new Uri("https://example.com@objects.githubusercontent.com/a")) &&
-                !Updates.AllowedRedirect(new Uri("https://objects.githubusercontent.com:444/a")),"only approved HTTPS asset hosts");
-        }
-
-        static void CheckSignedFixture(string path,string notes)
-        {
-            string body=File.ReadAllText(notes);
-            var asset=new FileInfo(path);
-            var version=Version.Parse(System.Reflection.AssemblyName.GetAssemblyName(asset.FullName).Version.ToString(3));
-            var json=new JavaScriptSerializer().Serialize(new {
-                tag_name="v"+version, draft=false, prerelease=false, body=body,
-                assets=new[]{new {id=123L, state="uploaded", size=asset.Length, name=asset.Name}}
-            });
-            string visible;
-            Expect(Updates.ParseRelease(json,out visible)==version && visible==ReleaseNotes.Embedded(),
-                   "signed release shows the same changelog as the offline installer");
-            string temp;
-            using(var package=Updates.SelectPackage(json,version))
-            using(var file=File.OpenRead(path)) {
-                int step=0;
-                package.Stage(file,CancellationToken.None,delegate(int i){step=i;});
-                temp=package.PathName;
-                Expect(step==-1 && File.Exists(temp),"release signature verified with embedded public key");
-                package.CheckAttachmentAsync().GetAwaiter().GetResult();
-                using(var held=package.OpenVerified())
-                    Expect(held.Length==file.Length,"Windows attachment checks and locked verification");
-                using(var altered=File.OpenWrite(temp)) altered.WriteByte(0);
-                Reject<CryptographicException>(()=>package.OpenVerified(),"post-download replacement rejected before launch");
-            }
-            Expect(!File.Exists(temp) && !Directory.Exists(Path.GetDirectoryName(temp)),"staged file and directory removed");
         }
 
         static void CheckTray(string dir)
@@ -502,10 +389,6 @@ namespace ChatGPTQuota
         }
         static int Run(string[] args)
         {
-            if(args.Length==3 && args[0]=="--signed-fixture") {
-                CheckSignedFixture(args[1],args[2]);
-                return 0;
-            }
             // The offline test child ignores EOF to exercise forced cleanup.
             if (args.Length==1 && args[0]=="--stall") { Thread.Sleep(10000); return 0; }
             if (args.Length>0 && args[0]=="--live") {
@@ -529,7 +412,6 @@ namespace ChatGPTQuota
             CheckTrayMenu();
             CheckCancellation();
             CheckUpdates();
-            CheckSecurity();
             var plans=new[]{"free","go","plus","prolite","pro","promax","business","enterprise"};
             var labels=new[]{"Free","Go","Plus","Pro 100","Pro 200","Pro 500","Business","Enterprise"};
             for(int i=0;i<plans.Length;i++)
@@ -614,8 +496,7 @@ namespace ChatGPTQuota
                     Expect(panel.Minutes==30,"ignore invalid interval at "+dpi);
                     panel.ClickAt(new Point((int)(250*dpi),footer));
                     Expect(clicked==1,"all intervals and manual refresh at "+dpi);
-                    int updates=0,notesOpened=0;
-                    panel.UpdateNotesClicked+=delegate { notesOpened++; };
+                    int updates=0;
                     panel.UpdateClicked+=delegate { updates++; };
                     foreach (var snap in new[]{single,pair,new Snapshot{Error="offline"}}) {
                         panel.Configure(snap,false,true,dpi);
@@ -625,7 +506,7 @@ namespace ChatGPTQuota
                         int before=updates;
                         var link=new Point((int)(250*dpi),panel.Height-(int)(80*dpi));
                         panel.ClickAt(new Point((int)(170*dpi),link.Y));
-                        if(notesOpened!=before+1 || updates!=before) throw new Exception("notes must not download");
+                        if(updates!=before) throw new Exception("version text is not a link");
                         panel.ClickAt(link);
                         panel.ClickAt(new Point((int)(146*dpi),panel.Height-(int)(26*dpi)));
                         if (updates!=before+1 || panel.Height!=height+40*dpi) throw new Exception("update link or menu dismissal");
@@ -644,24 +525,18 @@ namespace ChatGPTQuota
                         panel.ClickAt(new Point((int)(250*dpi),y));
                         Expect(panel.ShowingCheckResult && panel.Height==initialBounds.Height+40*dpi &&
                                panel.AccessibleDescription.StartsWith(result==UpdateStep.Current ? "已是最新版本" : "检查更新失败") &&
-                               updates==3 && notesOpened==3,"read-only check result "+result+" at "+dpi);
+                               updates==3,"read-only check result "+result+" at "+dpi);
                     }
                     panel.SetUpdateStep(UpdateStep.Available);
-                    panel.UpdateVersion="1.6.1";
+                    panel.UpdateVersion="1.10.0";
                     panel.Configure(single,false,true,dpi);
-                    var cancel=new Point((int)(270*dpi),(int)(173*dpi));
-                    panel.SetUpdateStep(UpdateStep.Downloading,68);
-                    panel.ClickAt(new Point((int)(170*dpi),cancel.Y));
-                    panel.ClickAt(new Point((int)(55*dpi),cancel.Y));
-                    panel.ClickAt(cancel);
-                    panel.SetUpdateStep(UpdateStep.Verifying);
-                    panel.ClickAt(cancel);
-                    panel.SetUpdateStep(UpdateStep.Installing);
-                    panel.ClickAt(cancel);
-                    Expect(notesOpened==3 && updates==4,"limit cancellation, disable click during verification and setup at "+dpi);
-                    panel.SetUpdateStep(UpdateStep.Rejected);
-                    panel.ClickAt(cancel);
-                    Expect(updates==5,"retry rejected update at "+dpi);
+                    Expect(panel.AccessibleDescription.Contains("前往下载"),"release link label at "+dpi);
+                    if (dpi==1.25f) {
+                        using(var preview=new Bitmap(panel.Width,panel.Height)) {
+                            panel.DrawToBitmap(preview,panel.ClientRectangle);
+                            preview.Save(Path.Combine(Path.GetDirectoryName(args[0]),"update-banner.png"),ImageFormat.Png);
+                        }
+                    }
                 }
             }
             Console.WriteLine("Tray size: "+SystemInformation.SmallIconSize);

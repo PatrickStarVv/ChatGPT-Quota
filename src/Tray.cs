@@ -2,12 +2,10 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
-using System.Threading.Tasks;
-using System.Security.Cryptography;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.6.4.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
 [assembly: System.Reflection.AssemblyTitle("ChatGPT Quota")]
 [assembly: System.Reflection.AssemblyProduct("ChatGPT Quota")]
 
@@ -53,13 +51,7 @@ namespace ChatGPTQuota
         int updateDays=1;
         long lastUpdateCheck;
         string availableVersion;
-        string availableNotes="";
-        Form notesDialog;
         bool checkingUpdates;
-        CancellationTokenSource transfer;
-        UpdatePackage pendingInstaller;
-        bool installerOpen, canceled;
-        int cleanupAttempts=3;
         Snapshot data;
         bool busy, closed;
         int displayed = -2;
@@ -77,9 +69,7 @@ namespace ChatGPTQuota
             int interval=5;
             try { interval=(int)Registry.GetValue(SettingsKey,"RefreshMinutes",5); } catch (Exception) {}
             card=new Card(Refresh,interval);
-            card.ManualUpdate=!UpdatePackage.Configured;
-            card.UpdateClicked+=StartUpdate;
-            card.UpdateNotesClicked+=delegate { ShowNotes(availableVersion); };
+            card.UpdateClicked+=OpenReleasePage;
             try {
                 trayMinutes=Snapshot.TrayPeriod(Registry.GetValue(SettingsKey,TrayWindowKey,null));
             } catch (Exception) {}
@@ -87,11 +77,7 @@ namespace ChatGPTQuota
                 updateDays=Updates.NormalizeDays(Registry.GetValue(SettingsKey,"UpdateCheckDays",1));
                 lastUpdateCheck=Registry.GetValue(SettingsKey,"LastUpdateCheck",null) as long? ?? 0L;
                 var cached=Updates.ParseTag(Registry.GetValue(SettingsKey,"LatestVersion",null) as string);
-                if (cached!=null && cached>Updates.Current) {
-                    availableVersion=cached.ToString();
-                    var saved=Registry.GetValue(SettingsKey,"LatestNotes",null) as string;
-                    availableNotes=ReleaseNotes.FromCache(availableVersion,saved);
-                }
+                if (cached!=null && cached>Updates.Current) availableVersion=cached.ToString();
             } catch (Exception) {}
             UpdateNotice();
             int pid;
@@ -115,7 +101,7 @@ namespace ChatGPTQuota
             AddUpdateChoice(choices,"永不",0);
             choices.Items.Add(new ToolStripSeparator());
             string version="v"+Updates.Current.ToString(3);
-            choices.Items.Add(version,null,delegate { ShowNotes(null); }).AccessibleName=version+" 更新日志";
+            choices.Items.Add(new ToolStripMenuItem(version) { Enabled=false });
             menu.Items.Add(updates);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(startup);
@@ -167,11 +153,9 @@ namespace ChatGPTQuota
             timer.Stop();
             tray.Visible=false;
             card.Hide();
-            if(notesDialog!=null) notesDialog.Close();
             // The query worker owns the child and finishes cleanup before ExitThread.
             if (busy) shutdown.Cancel();
-            if (transfer!=null) transfer.Cancel();
-            if (!busy && transfer==null) ExitThread();
+            else ExitThread();
         }
 
         TimeSpan Period { get { return TimeSpan.FromMinutes(card.Minutes); } }
@@ -256,14 +240,12 @@ namespace ChatGPTQuota
             card.Present(data,busy,tray.PopupAnchor,tray.Text);
         }
 
-        UpdateStep OfferStep { get { return pendingInstaller==null ? UpdateStep.Available : UpdateStep.NotStarted; } }
-
-        void UpdateNotice(bool manual=false)
+        void UpdateNotice()
         {
-            string notice=updateDays==0 && !manual && transfer==null && !installerOpen && pendingInstaller==null ? null : availableVersion;
+            string notice=updateDays==0 ? null : availableVersion;
             if (card.UpdateVersion==notice && !card.ShowingCheckResult) return;
             card.UpdateVersion=notice;
-            card.SetUpdateStep(OfferStep);
+            card.SetUpdateStep(UpdateStep.Available);
             if (card.Visible) PresentCard();
         }
 
@@ -274,85 +256,16 @@ namespace ChatGPTQuota
 #endif
         }
 
-        async void StartUpdate()
+        void OpenReleasePage()
         {
-            if(exiting || closed || installerOpen) return;
-            if(card.ManualUpdate) {
-                // Local source builds have no trust anchor. Never run downloaded code in them.
-                try { using(Process.Start(new ProcessStartInfo("https://github.com/PatrickStarVv/ChatGPT-Quota/releases/latest"){UseShellExecute=true})) {} }
-                catch(Exception) {MessageBox.Show("无法打开 GitHub 发布页。","ChatGPT Quota");}
-                return;
-            }
-            if(transfer!=null) {
-                canceled=true;
-                transfer.Cancel();
-                return;
-            }
-            Version wanted=Updates.ParseTag(availableVersion);
-            if(wanted==null || wanted<=Updates.Current) return;
-            var operation=new CancellationTokenSource(TimeSpan.FromSeconds(90));
-            var token=operation.Token;
-            transfer=operation;
-            canceled=false;
-            checkNow.Enabled=false;
-            var cached=pendingInstaller;
-            pendingInstaller=null;
-            card.SetUpdateStep(cached==null ? UpdateStep.Downloading : UpdateStep.Verifying);
-            IProgress<int> progress=new Progress<int>(delegate(int value) {
-                if(!closed && !exiting && transfer==operation && !token.IsCancellationRequested)
-                    card.SetUpdateStep(value<0 ? UpdateStep.Verifying : UpdateStep.Downloading,value);
-            });
-            UpdatePackage package=null;
-            Process installer=null;
-            try {
-                package=await Task.Run(()=>Updates.Download(wanted,token,progress.Report,cached));
-                token.ThrowIfCancellationRequested();
-                card.SetUpdateStep(UpdateStep.Verifying);
-                if(package!=cached) await package.CheckAttachmentAsync();
-                token.ThrowIfCancellationRequested();
-                if(closed || exiting) return;
-                try { installer=package.Launch(); }
-                catch(System.ComponentModel.Win32Exception) { /* The shell did not start setup. */ }
-                if(installer==null) {
-                    // No automatic retry. A shell refusal does not imply the user canceled the download.
-                    pendingInstaller=package;
-                    card.SetUpdateStep(UpdateStep.NotStarted);
-                    return;
-                }
-                installerOpen=true;
-                card.SetUpdateStep(UpdateStep.Installing);
-            } catch(Exception ex) {
-                if(!closed && !exiting) {
-                    card.SetUpdateStep(canceled ? UpdateStep.Available :
-                        ex is CryptographicException ? UpdateStep.Rejected : UpdateStep.Failed);
-                    if(!canceled && !card.Visible)
-                        MessageBox.Show(ex is CryptographicException ? "签名验证失败，已阻止安装。" :
-                            "更新失败，请重新检查更新。","ChatGPT Quota");
-                }
-            } finally {
-                transfer=null;
-                operation.Dispose();
-                if(cached!=null && cached!=package) cached.Dispose();
-                if(installer==null && package!=null && package!=pendingInstaller) package.Dispose();
-                if(!closed && !exiting) checkNow.Enabled=!checkingUpdates && !installerOpen;
-                if(exiting && !busy && !closed) ExitThread();
-            }
-            if(installer==null) return;
-            // Setup owns the existing stop/restart handshake. Never wait for it during exit.
-            using(package) using(installer) {
-                try { await Task.Run(()=>installer.WaitForExit()); }
-                catch(InvalidOperationException) {}
-            }
-            if(closed || exiting) return;
-            installerOpen=false;
-            checkNow.Enabled=true;
-            card.SetUpdateStep(UpdateStep.Available);
-            UpdateNotice();
+            if(exiting || closed || card.UpdateVersion==null || card.ShowingCheckResult) return;
+            try { using(Process.Start(new ProcessStartInfo(Updates.Page) { UseShellExecute=true })) {} }
+            catch(Exception) { MessageBox.Show("无法打开 GitHub 发布页。","ChatGPT Quota"); }
         }
 
         void CheckForUpdates(bool manual)
         {
-            if (checkingUpdates || transfer!=null || installerOpen || notesDialog!=null || closed || exiting) return;
+            if (checkingUpdates || closed || exiting) return;
             long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if (!manual && !Updates.Due(lastUpdateCheck,now,updateDays)) return;
             checkingUpdates=true;
@@ -365,90 +278,32 @@ namespace ChatGPTQuota
                 catch (Exception) {}
             }
             ThreadPool.QueueUserWorkItem(delegate {
-                string notes;
-                var latest=Updates.Fetch(out notes);
-                try { card.BeginInvoke((Action)delegate { FinishUpdateCheck(latest,notes,manual); }); }
+                var latest=Updates.Fetch();
+                try { card.BeginInvoke((Action)delegate { FinishUpdateCheck(latest,manual); }); }
                 catch (InvalidOperationException) {} // The tray has already exited.
             });
         }
 
-        void FinishUpdateCheck(Version latest,string notes,bool manual)
+        void FinishUpdateCheck(Version latest,bool manual)
         {
             if (closed || exiting) return;
             checkingUpdates=false;
-            checkNow.Enabled=transfer==null && !installerOpen;
+            checkNow.Enabled=true;
             checkNow.Text=NowLabel;
-            if(transfer!=null || installerOpen) return;
             if (latest!=null) {
                 string available=latest>Updates.Current ? latest.ToString() : null;
-                if(available==null) notes="";
-                if (available!=availableVersion || notes!=availableNotes) {
-                    if(available!=availableVersion && pendingInstaller!=null) {
-                        pendingInstaller.Dispose();
-                        pendingInstaller=null;
-                    }
+                if (available!=availableVersion) {
                     availableVersion=available;
-                    availableNotes=notes;
-                    try {
-                        Registry.SetValue(SettingsKey,"LatestVersion",available??"");
-                        Registry.SetValue(SettingsKey,"LatestNotes",available==null ? "" : available+"\n"+notes);
-                    } catch (Exception) {}
-                    UpdateNotice();
+                    try { Registry.SetValue(SettingsKey,"LatestVersion",available??""); }
+                    catch (Exception) {}
+                    if(!manual) UpdateNotice();
                 }
             }
-            if (!manual || notesDialog!=null) return;
-            // Now uses the same tray card as a left click. Only explicit log requests open a dialog.
-            UpdateNotice(true);
+            if (!manual) return;
+            card.UpdateVersion=availableVersion;
             card.SetUpdateStep(latest==null ? UpdateStep.CheckFailed :
-                availableVersion==null ? UpdateStep.Current : OfferStep);
+                availableVersion==null ? UpdateStep.Current : UpdateStep.Available);
             PresentCard();
-        }
-
-        void ShowNotes(string version)
-        {
-            if(closed || exiting || notesDialog!=null) return;
-            bool newer=version!=null;
-            string title=newer ? "新版本 v"+version : "当前版本 v"+Updates.Current.ToString(3);
-            string content=newer ? availableNotes : ReleaseNotes.Embedded();
-            card.Hide();
-            using(var dialog=new Form {
-                Text="ChatGPT Quota  ·  更新日志", StartPosition=FormStartPosition.Manual,
-                FormBorderStyle=FormBorderStyle.FixedDialog, MaximizeBox=false, MinimizeBox=false,
-                AutoScaleMode=AutoScaleMode.None, BackColor=Color.White, ForeColor=Color.FromArgb(23,35,46)
-            })
-            using(var font=new Font("Microsoft YaHei UI",10))
-            using(var heading=new Font("Microsoft YaHei UI",13,FontStyle.Bold)) {
-                dialog.Font=font;
-                float dpi;
-                using(var g=dialog.CreateGraphics()) dpi=g.DpiX/96f;
-                Func<int,int> px=x=>(int)Math.Round(x*dpi);
-                dialog.Controls.Add(new Label { Text=title,Font=heading,AutoSize=true,Location=new Point(px(20),px(19)) });
-                var body=ReleaseNotes.AddBody(dialog,content,px(24),px(63),px(448),px(200),font);
-                int y=body.Bottom+px(22);
-                dialog.ClientSize=new Size(px(496),y+px(54));
-                dialog.Location=Card.PopupPosition(tray.PopupAnchor,dialog.Size,Screen.FromPoint(tray.PopupAnchor).WorkingArea);
-                var cancel=new Button {Text=newer ? "稍后" : "关闭", DialogResult=DialogResult.Cancel,
-                    Bounds=new Rectangle(px(newer ? 268 : 376),y,px(96),px(34)),TabIndex=0};
-                dialog.Controls.Add(cancel);
-                dialog.CancelButton=cancel;
-                dialog.ActiveControl=cancel;
-                if(newer) {
-                    var apply=new Button {Text=card.ManualUpdate ? "前往下载" : "立即更新",DialogResult=DialogResult.OK,
-                        Bounds=new Rectangle(px(376),y,px(96),px(34)),TabIndex=1,FlatStyle=FlatStyle.Flat,
-                        BackColor=Color.FromArgb(0,116,90),ForeColor=Color.White};
-                    apply.FlatAppearance.BorderSize=0;
-                    dialog.Controls.Add(apply);
-                }
-                notesDialog=dialog;
-                try { if(dialog.ShowDialog()!=DialogResult.OK || !newer) return; }
-                finally { notesDialog=null; }
-            }
-            // A check that finished while the dialog was open may have replaced this offer.
-            if(closed || exiting || installerOpen || transfer!=null || version!=availableVersion) return;
-            UpdateNotice(true);
-            card.SetUpdateStep(UpdateStep.Available);
-            PresentCard();
-            StartUpdate();
         }
 
         void Check(bool refreshed=false)
@@ -474,10 +329,6 @@ namespace ChatGPTQuota
         async void Refresh()
         {
             if (busy || closed || exiting) return;
-            if(cleanupAttempts>0 && transfer==null && !installerOpen && pendingInstaller==null) {
-                if(UpdatePackage.CleanupPending()) cleanupAttempts--;
-                else cleanupAttempts=0;
-            }
             timer.Stop();
             busy=true;
             var now=DateTimeOffset.Now;
@@ -486,7 +337,7 @@ namespace ChatGPTQuota
             var token=shutdown.Token;
             var result=await System.Threading.Tasks.Task.Run(() => Query.Read(token));
             if (closed) return;
-            if (exiting) { busy=false; if(transfer==null) ExitThread(); return; }
+            if (exiting) { busy=false; ExitThread(); return; }
             data=result;
             busy=false;
             lastQuery=DateTimeOffset.Now;
@@ -534,9 +385,7 @@ namespace ChatGPTQuota
             if (disposing) {
                 stopRegistration.Unregister(null);
                 stopSignal.Dispose();
-                if(pendingInstaller!=null) pendingInstaller.Dispose();
                 if (busy && !exiting) shutdown.Cancel();
-                if (transfer!=null) transfer.Cancel();
                 shutdown.Dispose();
                 SystemEvents.UserPreferenceChanged-=OnThemeChanged;
                 SystemEvents.DisplaySettingsChanged-=OnThemeChanged;

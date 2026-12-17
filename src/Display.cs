@@ -370,71 +370,44 @@ namespace ChatGPTQuota
         }
     }
 
-    internal enum UpdateStep { Available, Downloading, Verifying, Failed, Rejected, NotStarted, Installing, Current, CheckFailed }
+    internal enum UpdateStep { Available, Current, CheckFailed }
 
     internal sealed class Card : Form
     {
         const int Wide = 316;
         const int Row = 102;
         const int UpdateHeight = 40;
-        const int NotesLeft = 139, NotesWidth = 64, ActionLeft = 209, ActionRight = 296;
+        const int ActionLeft = 209, ActionRight = 296;
         int FooterTop { get { return UpdateTop + (HasBanner ? UpdateHeight : 0); } }
         int Tall { get { return FooterTop + 52; } }
         float scale;
         bool dark;
-        enum Target { None, Refresh, Notes, Update }
+        enum Target { None, Refresh, Update }
         Target hover;
         public static readonly int[] Choices = { 1, 2, 5, 10, 15, 30 };
         public int Minutes { get; private set; }
         internal string UpdateVersion { get; set; }
-        internal bool ManualUpdate { get; set; }
         UpdateStep step;
-        int percent;
-        internal bool ShowingCheckResult { get { return step==UpdateStep.Current || step==UpdateStep.CheckFailed; } }
-        bool UpdateEnabled { get { return HasBanner && !ShowingCheckResult && step!=UpdateStep.Verifying && step!=UpdateStep.Installing; } }
-        bool ShowNotes { get { return HasBanner && step==UpdateStep.Available; } }
-        int ActionStart { get { return step==UpdateStep.Downloading ? 240 : ActionLeft; } }
+        internal bool ShowingCheckResult { get { return step!=UpdateStep.Available; } }
+        bool UpdateEnabled { get { return !ShowingCheckResult && !String.IsNullOrEmpty(UpdateVersion); } }
         string UpdateText {
             get {
-                switch (step) {
-                    case UpdateStep.Current: return "已是最新版本 v"+Updates.Current.ToString(3);
-                    case UpdateStep.CheckFailed: return "检查更新失败，请稍后重试";
-                    case UpdateStep.Downloading: return "下载中  "+percent+"%";
-                    case UpdateStep.Verifying: return "正在验证签名…";
-                    case UpdateStep.Failed: return "更新失败";
-                    case UpdateStep.Rejected: return "签名验证失败";
-                    case UpdateStep.NotStarted: return "安装程序未启动";
-                    case UpdateStep.Installing: return "已验证，等待安装";
-                    default: return "新版本 v"+UpdateVersion;
-                }
+                if(step==UpdateStep.Current) return "已是最新版本 v"+Updates.Current.ToString(3);
+                if(step==UpdateStep.CheckFailed) return "检查更新失败，请稍后重试";
+                return "新版本 v"+UpdateVersion;
             }
         }
-        string UpdateAction {
-            get {
-                switch (step) {
-                    case UpdateStep.Available: return ManualUpdate ? "GitHub" : "立即更新";
-                    case UpdateStep.Downloading: return "取消";
-                    case UpdateStep.NotStarted: return "重试启动";
-                    case UpdateStep.Rejected:
-                    case UpdateStep.Failed: return "重试";
-                    default: return "";
-                }
-            }
-        }
-        internal void SetUpdateStep(UpdateStep value,int progress=0)
+        internal void SetUpdateStep(UpdateStep value)
         {
-            if ((step!=value || !HasBanner) && (hover==Target.Update || hover==Target.Notes)) SetHover(Target.None);
+            if (hover==Target.Update) SetHover(Target.None);
             step=value;
-            percent=Math.Max(0,Math.Min(100,progress));
             DescribeUpdate();
             Invalidate();
         }
         void DescribeUpdate()
         {
-            AccessibleDescription=HasBanner ? UpdateText+(ShowNotes ? "，按 L 查看更新日志" : "")+
-                (UpdateEnabled ? "，按 U "+UpdateAction : "") : null;
+            AccessibleDescription=HasBanner ? UpdateText+(UpdateEnabled ? "，按 U 前往下载" : "") : null;
         }
-        internal event Action UpdateNotesClicked;
         internal event Action UpdateClicked;
         bool HasBanner { get { return ShowingCheckResult || !String.IsNullOrEmpty(UpdateVersion); } }
         int UpdateTop { get { return 56 + (data==null ? 1 : Math.Max(1,data.Windows.Length))*Row; } }
@@ -459,10 +432,6 @@ namespace ChatGPTQuota
             KeyDown += delegate(object s, KeyEventArgs e) {
                 if (e.KeyCode == Keys.Escape) Hide();
                 if (!busy && (e.KeyCode == Keys.F5 || e.KeyCode == Keys.Enter)) refresh();
-                if (e.KeyData == Keys.L && ShowNotes && UpdateNotesClicked!=null) {
-                    e.SuppressKeyPress=true;
-                    UpdateNotesClicked();
-                }
                 if (e.KeyCode == Keys.U && UpdateEnabled && UpdateClicked!=null) {
                     e.SuppressKeyPress=true;
                     UpdateClicked();
@@ -493,10 +462,8 @@ namespace ChatGPTQuota
         }
         Target ButtonAt(Point p)
         {
-            if (UpdateEnabled && p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale) {
-                if (ShowNotes && p.X>=NotesLeft*scale && p.X<(NotesLeft+NotesWidth)*scale) return Target.Notes;
-                if (p.X>=ActionStart*scale && p.X<ActionRight*scale) return Target.Update;
-            }
+            if (UpdateEnabled && p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale &&
+                p.X>=ActionLeft*scale && p.X<ActionRight*scale) return Target.Update;
             if (!busy && p.X>=205*scale && p.X<297*scale &&
                 p.Y>=(FooterTop+10)*scale && p.Y<(FooterTop+42)*scale) return Target.Refresh;
             return Target.None;
@@ -505,7 +472,6 @@ namespace ChatGPTQuota
         {
             var button=ButtonAt(p);
             if (button==Target.Refresh) refresh();
-            if (button==Target.Notes && UpdateNotesClicked!=null) UpdateNotesClicked();
             if (button==Target.Update && UpdateClicked!=null) UpdateClicked();
         }
         void SetHover(Target value)
@@ -602,28 +568,18 @@ namespace ChatGPTQuota
             int top=FooterTop;
             if (HasBanner) {
                 int y=UpdateTop;
-                bool error=step==UpdateStep.Failed || step==UpdateStep.Rejected || step==UpdateStep.NotStarted || step==UpdateStep.CheckFailed;
+                bool error=step==UpdateStep.CheckFailed;
                 Color link=error ? Art.Level(0,!dark) : dark ? accent : Color.FromArgb(0,105,78);
                 Art.Box(g,Color.FromArgb(23,link),20,y,276,30,8);
-                Write(g,UpdateText,link,12,29,y,ShowingCheckResult ? 258 : ShowNotes ? NotesLeft-29 : 177,30,true);
-                if (ShowNotes) {
-                    if (hover==Target.Notes) Art.Box(g,Color.FromArgb(23,link),NotesLeft,y,NotesWidth,30,6);
-                    Write(g,"更新日志",link,12,NotesLeft,y,NotesWidth,30,align:StringAlignment.Center);
-                    using (var pen=new Pen(Color.FromArgb(88,link),1))
-                        g.DrawLine(pen,ActionLeft-3,y+8,ActionLeft-3,y+22);
-                }
-                if (hover==Target.Update) Art.Box(g,Color.FromArgb(23,link),ActionStart,y,ActionRight-ActionStart,30,8);
-                if (step==UpdateStep.Downloading) {
-                    Art.Box(g,Color.FromArgb(54,link),118,y+13,109,4,2);
-                    Art.Box(g,link,118,y+13,109*percent/100f,4,2);
-                }
-                bool arrow=step==UpdateStep.Available && !ManualUpdate;
-                Write(g,UpdateAction,link,12,ActionStart,y,ActionRight-ActionStart-(arrow?20:0),30,true,StringAlignment.Center);
-                if (arrow) using (var pen=new Pen(link,1.5f)) {
-                    pen.StartCap=pen.EndCap=LineCap.Round;
-                    g.DrawLine(pen,277,y+9,277,y+17);
-                    g.DrawLines(pen,new [] {new Point(273,y+14),new Point(277,y+18),new Point(281,y+14)});
-                    g.DrawLine(pen,272,y+21,282,y+21);
+                Write(g,UpdateText,link,12,29,y,ShowingCheckResult ? 258 : 177,30,true);
+                if (UpdateEnabled) {
+                    if (hover==Target.Update) Art.Box(g,Color.FromArgb(23,link),ActionLeft,y,ActionRight-ActionLeft,30,8);
+                    Write(g,"前往下载",link,12,ActionLeft,y,ActionRight-ActionLeft-18,30,true,StringAlignment.Center);
+                    using (var pen=new Pen(link,1.5f)) {
+                        pen.StartCap=pen.EndCap=LineCap.Round;
+                        g.DrawLine(pen,273,y+20,282,y+11);
+                        g.DrawLines(pen,new[]{new Point(274,y+11),new Point(282,y+11),new Point(282,y+19)});
+                    }
                 }
             }
             using (var pen=new Pen(line,1)) {
