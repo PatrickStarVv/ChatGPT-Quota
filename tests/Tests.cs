@@ -3,10 +3,11 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
-namespace CodexQuota
+namespace ChatGPTQuota
 {
     class Tests
     {
@@ -22,18 +23,41 @@ namespace CodexQuota
 
         static string PlainTip(string tip)
         {
-            return System.Text.RegularExpressions.Regex.Replace(tip,@"\p{Zs}+"," ").Replace(" （","（");
+            return System.Text.RegularExpressions.Regex.Replace(tip.Replace('５','5'),@"\p{Zs}+"," ");
+        }
+
+        static string CompactTip(string tip)
+        {
+            return PlainTip(tip).Replace(" ","");
+        }
+
+        static string ResetAt(QuotaWindow w)
+        {
+            DateTime local=DateTimeOffset.FromUnixTimeSeconds(w.resetsAt.Value).LocalDateTime;
+            return "(周"+"日一二三四五六"[(int)local.DayOfWeek]+local.ToString("HH:mm",System.Globalization.CultureInfo.InvariantCulture)+")";
+        }
+
+        // Measure the actual prefixes as a whole, independently of the layout code.
+        static int Column(string row,char marker,Font font)
+        {
+            int end=row.IndexOf(marker);
+            if(end<=0) throw new Exception("Missing tooltip column "+marker);
+            return TextRenderer.MeasureText(row.Substring(0,end),font,new Size(2000,100),
+                TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine).Width;
         }
 
         static void CheckTipAlignment(string tip,string duration)
         {
             string[] lines=tip.Split('\n');
-            Expect(lines.Length==3 && PlainTip(tip).Contains("周额度 18% "+duration+"（"),"native tooltip with "+duration);
-            foreach(char marker in new[]{'%', '（'}) {
-                int a=lines[1].IndexOf(marker), b=lines[2].IndexOf(marker);
-                float delta=Math.Abs(TipSpacing.Width(lines[1],a)-TipSpacing.Width(lines[2],b));
-                Expect(a>0 && b>0 && delta<=TipSpacing.Width(" ",1)/2+0.1f,"aligned "+marker+" for "+duration);
-            }
+            Expect(lines.Length==4 && lines[0]=="ChatGPT Quota" && lines[1]=="" &&
+                CompactTip(lines[3]).StartsWith("周额度18%"+duration.Replace(" ","")+"(周"),"native tooltip with "+duration);
+            Expect(lines[2].Contains("69%   2h") && lines[3].Contains("18%   3d"),
+                   "three ordinary spaces before both countdowns for "+duration);
+            using(var font=SystemFonts.StatusFont)
+                foreach(char marker in new[]{'%','(',')'}) {
+                    int delta=Math.Abs(Column(lines[2],marker,font)-Column(lines[3],marker,font));
+                    Expect(delta<=1,"aligned "+marker+" for "+duration+" (difference "+delta+" px)");
+                }
         }
 
         static void CheckTipColumns(DateTimeOffset now)
@@ -41,39 +65,82 @@ namespace CodexQuota
             var a=new QuotaWindow {windowDurationMins=300};
             var b=new QuotaWindow {windowDurationMins=10080};
             var sample=new Snapshot {Windows=new[]{a,b}};
-            int checkedTips=0;
+            int checkedTips=0,maxDelta=0;
+            using(var font=SystemFonts.StatusFont)
             foreach (int x in new[]{0,9,69,100})
             foreach (int y in new[]{0,9,18,100})
             foreach (int shortMinutes in new[]{0,5,60,159,299})
-            foreach (int weekMinutes in new[]{15,1439,4570,10079}) {
+            foreach (int weekMinutes in new[]{15,1439,1440,4570,10079}) {
                 a.usedPercent=100-x; b.usedPercent=100-y;
                 a.resetsAt=now.AddMinutes(shortMinutes).AddSeconds(30).ToUnixTimeSeconds();
                 b.resetsAt=now.AddMinutes(weekMinutes).AddSeconds(30).ToUnixTimeSeconds();
                 string tip=sample.Tip(now);
-                string expected="ChatGPT\n5小时 "+x+"% "+a.Countdown(now)+"（"+a.ResetLabel+"）"+
-                                "\n周额度 "+y+"% "+b.Countdown(now)+"（"+b.ResetLabel+"）";
-                if (tip.Length>63 || PlainTip(tip)!=expected) throw new Exception("Missing tooltip fields: "+tip);
+                string expected="ChatGPT Quota\n\n5小时 "+x+"%   "+a.Countdown(now)+ResetAt(a)+
+                                "\n周额度 "+y+"%   "+b.Countdown(now)+ResetAt(b);
+                if (tip.Length>127 || !tip.StartsWith("ChatGPT Quota\n\n") || CompactTip(tip)!=CompactTip(expected))
+                    throw new Exception("Missing tooltip fields: "+tip);
+                var gaps=System.Text.RegularExpressions.Regex.Matches(tip,@"% {3}");
+                if (gaps.Count!=2 || gaps[0].Length!=gaps[1].Length)
+                    throw new Exception("Expected equal ordinary spaces before both countdowns: "+tip);
+                string[] lines=tip.Split('\n');
+                foreach(char marker in "%()")
+                    maxDelta=Math.Max(maxDelta,Math.Abs(Column(lines[2],marker,font)-Column(lines[3],marker,font)));
                 checkedTips++;
             }
-            Expect(checkedTips==320,"dual tips keep both reset times within 63 characters for 320 combinations");
+            Expect(checkedTips==400,"native tips keep both percentages, separating spaces, countdowns and local reset times for 400 combinations");
+            Expect(maxDelta<=2,"maximum column difference across all cases: "+maxDelta+" px");
             a.usedPercent=31; b.usedPercent=82;
             a.resetsAt=now.AddMinutes(159).ToUnixTimeSeconds();
             b.resetsAt=now.AddDays(3).AddHours(4).ToUnixTimeSeconds();
-            using(var icon=new NotifyIcon()) {
+            using(var icon=new NativeTrayIcon()) {
                 icon.Text=sample.Tip(now);
                 CheckTipAlignment(icon.Text,"3d 4h");
+                string[] lines=icon.Text.Split('\n');
+                Expect(icon.Text.Length>63 && lines[2].Contains("2h 39m \u200a(") &&
+                       lines[3].Contains("h \u200a("),"dual native tooltip retains the bracket gaps");
+                using(var font=SystemFonts.StatusFont) {
+                    string unpadded=lines[3].Substring(0,lines[3].IndexOf("3d",StringComparison.Ordinal))+b.ResetTip(now);
+                    int spare=Column(lines[2],'(',font)-Column(unpadded,'(',font);
+                    int gap=Column("4\u205fh",'h',font)-Column("4h",'h',font);
+                    Expect(lines[3].Contains("4\u205fh")==(gap>0 && spare>=gap),
+                           "only spend existing alignment padding on the hour gap");
+                }
+                a.resetsAt=now.AddHours(2).ToUnixTimeSeconds();
+                Expect(sample.Tip(now).Contains("3d 4h \u200a("),"no hour gap when the weekly row needs no padding");
+                a.resetsAt=now.AddMinutes(159).ToUnixTimeSeconds();
                 b.resetsAt=now.AddDays(3).AddHours(17).ToUnixTimeSeconds();
                 icon.Text=sample.Tip(now);
                 CheckTipAlignment(icon.Text,"3d 17h");
+                a.usedPercent=b.usedPercent=0;
+                a.resetsAt=now.AddMinutes(299).ToUnixTimeSeconds();
+                b.resetsAt=now.AddMinutes(1439).ToUnixTimeSeconds();
+                icon.Text=sample.Tip(now);
+                Expect(CompactTip(icon.Text)=="ChatGPTQuota\n\n5小时100%4h59m"+ResetAt(a)+"\n周额度100%23h59m"+ResetAt(b),
+                       "native control accepts two 100% rows with full times");
+                a.resetsAt=b.resetsAt;
+                a.windowDurationMins=1500;
+                icon.Text=sample.Tip(now);
+                string unusual=CompactTip(icon.Text).Replace("(","").Replace(")","");
+                Expect(unusual.EndsWith(ResetAt(b).Trim('(',')')) &&
+                       unusual.Contains("25小时100%23h59m"+ResetAt(a).Trim('(',')')),
+                       "long nonstandard windows keep both reset times");
+                a.usedPercent=31; b.usedPercent=82;
+                b.resetsAt=now.AddDays(3).AddHours(17).ToUnixTimeSeconds();
                 a.windowDurationMins=b.windowDurationMins=Int32.MaxValue;
                 icon.Text=sample.Tip(now);
                 Expect(icon.Text.Contains("69%") && icon.Text.Contains("18%"),"long native tooltip preserves both percentages");
-                icon.Text=new Snapshot {Error=new string('x',100)}.Tip(now);
-                Expect(icon.Text.StartsWith("ChatGPT"),"long error fits native tooltip");
+                icon.Text=new Snapshot {Error=new string('x',128)}.Tip(now);
+                Expect(icon.Text=="ChatGPT Quota\n\n暂无法获取额度","long error fits native tooltip");
+                icon.Text=new Snapshot {Error="未找到 ChatGPT 桌面版"}.Tip(now);
+                Expect(icon.Text=="ChatGPT Quota\n\n未找到 ChatGPT 桌面版","error below title and blank line");
             }
             a.windowDurationMins=300; b.windowDurationMins=10080;
             a.resetsAt=null;
-            Expect(sample.Tip(now).Contains("重置时间未知") && sample.Tip(now).Contains(b.ResetLabel),"missing reset does not hide the other window");
+            Expect(CompactTip(sample.Tip(now))=="ChatGPTQuota\n\n5小时69%重置时间未知\n周额度18%3d17h"+ResetAt(b),
+                   "missing reset does not hide the other countdown");
+            a.resetsAt=now.ToUnixTimeSeconds();
+            Expect(PlainTip(sample.Tip(now)).Contains("5小时 69% 等待刷新\n周额度 18% ") &&
+                   CompactTip(sample.Tip(now)).EndsWith(ResetAt(b)),"expired window never shows stale reset time");
         }
 
         static void CheckCancellation()
@@ -120,6 +187,92 @@ namespace CodexQuota
             }
             Expect(!Updates.Due(0,42,0) && !Updates.Due(last,last-1,0) && !Updates.Due(last,last+30*86400L,0),
                    "skip all automatic checks when disabled");
+        }
+
+        static void Reject<T>(Action action,string label) where T:Exception
+        {
+            try {action();}
+            catch(T) {Expect(true,label);return;}
+            throw new Exception("Unexpected success: "+label);
+        }
+
+        static string Fixture(string signature,int size)
+        {
+            return new JavaScriptSerializer().Serialize(new {
+                tag_name="v1.6.0", draft=false, prerelease=false,
+                body="notes\n\n<!-- ChatGPTQuota-RSA-v1 "+signature+" -->",
+                assets=new[]{new { id=123L, state="uploaded", size=size,
+                    name="ChatGPT-Quota-Setup-v1.6.0.exe", browser_download_url="https://example.org/ignore" }}
+            });
+        }
+        static void CheckSecurity()
+        {
+            var v=new Version(1,6,0);
+            using(var key=new RSACng(3072))
+            using(var input=new MemoryStream(new byte[]{1,2,3})) {
+                var pub=key.ExportParameters(false).Modulus;
+                var sig=key.SignData(UpdatePackage.Message(input,v),HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+                Expect(UpdatePackage.Verify(input,v,sig,pub),"signed bytes accepted");
+                Expect(!UpdatePackage.Verify(input,new Version(1,6,1),sig,pub),"reject relabeled package");
+                input.Position=1;input.WriteByte(0);
+                Expect(!UpdatePackage.Verify(input,v,sig,pub),"one changed byte rejected");
+                input.Position=1;input.WriteByte(2);
+                sig[7]^=1;
+                Expect(!UpdatePackage.Verify(input,v,sig,pub),"forged signature rejected");
+                Expect(!UpdatePackage.Verify(input,v,new byte[0],pub),"empty signature rejected");
+                var text=Fixture(Convert.ToBase64String(sig),3);
+                using(var offer=Updates.SelectPackage(text,v)) {
+                    Expect(offer.Source.AbsoluteUri=="https://api.github.com/repositories/1495769106/releases/assets/123","fixed repository asset API");
+                }
+                Reject<CryptographicException>(()=>Updates.SelectPackage(text.Replace("RSA-v1","RSA-v2"),v),"missing signature");
+                Reject<CryptographicException>(()=>Updates.SelectPackage(Fixture("invalid",3),v),"malformed signature");
+                Reject<InvalidDataException>(()=>Updates.SelectPackage(text.Replace("Setup-v","Other-v"),v),"wrong asset name");
+                Reject<InvalidDataException>(()=>Updates.SelectPackage(text.Replace("uploaded","new"),v),"incomplete release");
+                Reject<InvalidDataException>(()=>Updates.SelectPackage(text,new Version(1,6,1)),"changed offer");
+                Reject<InvalidDataException>(()=>Updates.SelectPackage(Fixture(Convert.ToBase64String(sig),Updates.MaxBytes+1),v),"excessive size");
+                Reject<InvalidDataException>(()=>Updates.SelectPackage(text,new Version(0,0,0)),"no downgrade");
+                using(var f=Updates.SelectPackage(text,v)) {
+                    Reject<OperationCanceledException>(()=>f.Stage(input,new CancellationToken(true),delegate{}),"cancel transfer");
+                }
+                using(var f=Updates.SelectPackage(text,v))
+                using(var bad=new MemoryStream(new byte[4])) {
+                    Reject<InvalidDataException>(()=>f.Stage(bad,CancellationToken.None,delegate{}),"too many bytes");
+                }
+                using(var f=Updates.SelectPackage(text,v))
+                using(var bad=new MemoryStream(new byte[2])) {
+                    Reject<InvalidDataException>(()=>f.Stage(bad,CancellationToken.None,delegate{}),"truncated download");
+                }
+            }
+            Expect(Updates.AllowedRedirect(new Uri("https://release-assets.githubusercontent.com/a")) &&
+                !Updates.AllowedRedirect(new Uri("http://release-assets.githubusercontent.com/a")) &&
+                !Updates.AllowedRedirect(new Uri("https://release-assets.githubusercontent.com.invalid/a")) &&
+                !Updates.AllowedRedirect(new Uri("https://example.com@objects.githubusercontent.com/a")) &&
+                !Updates.AllowedRedirect(new Uri("https://objects.githubusercontent.com:444/a")),"only approved HTTPS asset hosts");
+        }
+
+        static void CheckSignedFixture(string path,string notes)
+        {
+            string body=File.ReadAllText(notes);
+            var asset=new FileInfo(path);
+            var version=Version.Parse(System.Reflection.AssemblyName.GetAssemblyName(asset.FullName).Version.ToString(3));
+            var json=new JavaScriptSerializer().Serialize(new {
+                tag_name="v"+version, draft=false, prerelease=false, body=body,
+                assets=new[]{new {id=123L, state="uploaded", size=asset.Length, name=asset.Name}}
+            });
+            string temp;
+            using(var package=Updates.SelectPackage(json,version))
+            using(var file=File.OpenRead(path)) {
+                int step=0;
+                package.Stage(file,CancellationToken.None,delegate(int i){step=i;});
+                temp=package.PathName;
+                Expect(step==-1 && File.Exists(temp),"release signature verified with embedded public key");
+                package.CheckAttachmentAsync().GetAwaiter().GetResult();
+                using(var held=package.OpenVerified())
+                    Expect(held.Length==file.Length,"Windows attachment checks and locked verification");
+                using(var altered=File.OpenWrite(temp)) altered.WriteByte(0);
+                Reject<CryptographicException>(()=>package.OpenVerified(),"post-download replacement rejected before launch");
+            }
+            Expect(!File.Exists(temp) && !Directory.Exists(Path.GetDirectoryName(temp)),"staged file and directory removed");
         }
 
         static void CheckTray(string dir)
@@ -221,6 +374,10 @@ namespace CodexQuota
         }
         static int Run(string[] args)
         {
+            if(args.Length==3 && args[0]=="--signed-fixture") {
+                CheckSignedFixture(args[1],args[2]);
+                return 0;
+            }
             // The offline test child ignores EOF to exercise forced cleanup.
             if (args.Length==1 && args[0]=="--stall") { Thread.Sleep(10000); return 0; }
             if (args.Length>0 && args[0]=="--live") {
@@ -241,15 +398,22 @@ namespace CodexQuota
             Application.EnableVisualStyles();
             CheckCancellation();
             CheckUpdates();
+            CheckSecurity();
+            var plans=new[]{"free","go","plus","prolite","pro","promax","business","enterprise"};
+            var labels=new[]{"Free","Go","Plus","Pro 100","Pro 200","Pro 500","Business","Enterprise"};
+            for(int i=0;i<plans.Length;i++)
+                Expect(Snapshot.PlanName(plans[i])==labels[i],"plan label "+labels[i]);
+            Expect(Snapshot.PlanName("unknown")=="" && Snapshot.PlanName(null)=="","unknown plan is not guessed");
             var single=Decode(@"{""rateLimitsByLimitId"":{""codex"":{""planType"":""pro"",""primary"":{""usedPercent"":4,""windowDurationMins"":10080,""resetsAt"":1797654480},""secondary"":null}},""rateLimits"":{""primary"":{""usedPercent"":25}}}");
             var pair=Decode(@"{""rateLimits"":{""primary"":{""usedPercent"":82,""windowDurationMins"":300,""resetsAt"":1797222900},""secondary"":{""usedPercent"":93,""windowDurationMins"":10080,""resetsAt"":1797654480}}}");
             Expect(single.Remaining==96 && single.Windows.Length==1 && single.Windows[0].Label=="周额度","prefer codex bucket, weekly only");
             Expect(single.Windows[0].Reset.Value.UtcDateTime==new DateTime(2026,12,19,4,28,0,DateTimeKind.Utc),"reset seconds to local time");
-            Expect(pair.Remaining==7 && pair.Windows.Length==2 && pair.Tip().Length<=63,"legacy pair, minimum and tooltip");
+            Expect(pair.Remaining==7 && pair.Windows.Length==2 && pair.Tip().Length<=127,"legacy pair, minimum and tooltip");
             Expect(pair.Windows[0].Label=="5小时" && pair.Windows[1].Label=="周额度" &&
                    PlainTip(pair.Tip()).Contains("5小时 18%") && PlainTip(pair.Tip()).Contains("周额度 7%"),"short labels in the dual window view");
             var fiveHours=new Snapshot {Windows=new[]{pair.Windows[0]}};
-            Expect(fiveHours.Tip().StartsWith("ChatGPT\n5小时 18% "),"five-hour tooltip");
+            Expect(fiveHours.Tip(pair.Windows[0].Reset.Value.AddMinutes(-159))==
+                   "ChatGPT Quota\n\n5小时 18%   2h 39m \u200a("+pair.Windows[0].ResetLabel+")","five-hour tooltip");
             Expect(new QuotaWindow{windowDurationMins=1440}.Label=="1天" &&
                    new QuotaWindow{windowDurationMins=4320}.Label=="3天","other whole days use the actual duration");
             Expect(new QuotaWindow{windowDurationMins=30}.Label=="30分钟" &&
@@ -257,8 +421,9 @@ namespace CodexQuota
             var target=new DateTimeOffset(new DateTime(2026,12,19,12,28,0,DateTimeKind.Local));
             CheckTipColumns(target);
             var weekly=new QuotaWindow {usedPercent=1,windowDurationMins=10080,resetsAt=target.ToUnixTimeSeconds()};
-            Expect(weekly.ResetLabel=="周六 12:28","weekday and time only");
-            Expect(weekly.ResetTip(target.AddDays(-5).AddHours(-6))=="5d 6h（周六 12:28）","concise reset line");
+            Expect(weekly.ResetTip(target.AddDays(-5).AddHours(-6))=="5d 6h \u200a(周六 12:28)","local weekday and clock after countdown");
+            var midnight=new QuotaWindow {resetsAt=new DateTimeOffset(target.Date.AddDays(1)).ToUnixTimeSeconds()};
+            Expect(midnight.ResetLabel=="周日 00:00","Sunday midnight in local time");
             Expect(weekly.Countdown(target.AddHours(-24))=="1d 0h","24 hour boundary");
             for (int minute=0;minute<60;minute++) {
                 var now=target.AddDays(-5).AddMinutes(-minute).AddSeconds(-59);
@@ -271,10 +436,10 @@ namespace CodexQuota
             Expect(weekly.Countdown(target.AddSeconds(-58))=="<1m" && weekly.ResetTip(target)=="等待刷新","last minute and expired");
             Expect(new QuotaWindow().ResetTip(target)=="重置时间未知","unknown reset");
             var demo=new Snapshot {Windows=new[]{weekly}};
-            Expect(demo.Tip(target.AddDays(-2))=="ChatGPT\n周额度 99% 2d 0h（周六 12:28）","weekly tooltip uses the same row format");
-            Expect(demo.Tip(target.AddHours(-36)).Contains("1d 12h（周六 12:28）"),"tooltip changes without requery");
+            Expect(demo.Tip(target.AddDays(-2))=="ChatGPT Quota\n\n周额度 99%   2d 0h \u200a(周六 12:28)","single weekly tooltip keeps hours together");
+            Expect(demo.Tip(target.AddHours(-36)).EndsWith("%   1d 12h \u200a(周六 12:28)"),"tooltip changes without requery");
             var screenshotTime=target.AddDays(-5).AddMinutes(-36);
-            Expect(demo.Tip(screenshotTime).EndsWith("5d 0h（周六 12:28）"),"zero hours retained without minutes in tooltip");
+            Expect(demo.Tip(screenshotTime).EndsWith("%   5d 0h \u200a(周六 12:28)"),"zero hours retained without minutes in tooltip");
             var period=TimeSpan.FromMinutes(5);
             Expect(demo.NextTick(screenshotTime,period)==period,"weekly countdown sleeps until next query");
             var slowPeriod=TimeSpan.FromMinutes(30);
@@ -288,13 +453,13 @@ namespace CodexQuota
             var both=new Snapshot {Windows=new[]{shortWindow,weekly}};
             Expect(both.NextTick(target.AddHours(-124).AddSeconds(-15),slowPeriod)==TimeSpan.FromMilliseconds(15001),"nearest of two countdown changes");
             string tip=both.Tip(target.AddHours(-124));
-            Expect(tip.Length<=63 && PlainTip(tip).Contains("100% 4h（") && PlainTip(tip).Contains("5d 4h（"),"both countdowns fit Windows tooltip");
+            Expect(tip.Length<=127 && CompactTip(tip)=="ChatGPTQuota\n\n5小时100%4h(周一12:28)\n周额度99%5d4h(周六12:28)","both countdowns fit Windows tooltip");
             shortWindow.resetsAt=screenshotTime.AddMinutes(45).ToUnixTimeSeconds();
-            Expect(PlainTip(both.Tip(screenshotTime)).Contains("5d 0h") && both.Tip(screenshotTime).Contains("45m"),"compact tooltip preserves zero hours");
+            Expect(CompactTip(both.Tip(screenshotTime)).Contains("5d0h") && both.Tip(screenshotTime).Contains("45m"),"compact tooltip preserves zero hours");
             shortWindow.windowDurationMins=10001;
             shortWindow.resetsAt=screenshotTime.AddHours(23).AddMinutes(58).ToUnixTimeSeconds();
             tip=both.Tip(screenshotTime);
-            Expect(tip.Length<=63 && PlainTip(tip).Contains("23h 58m") && PlainTip(tip).Contains("5d 0h"),"long labels keep both countdowns");
+            Expect(tip.Length<=127 && CompactTip(tip).Contains("23h58m") && CompactTip(tip).Contains("5d0h"),"long labels keep both countdowns");
             Expect(Decode(@"{""rateLimits"":{""primary"":{""usedPercent"":null}}}").Error!=null,"unknown usage");
             Expect(Decode(@"{""rateLimitsByLimitId"":{""other"":{""primary"":{""usedPercent"":35}}}}").Error!=null,"unrelated bucket");
             Expect(new QuotaWindow{usedPercent=107}.Remaining==0 && new QuotaWindow{usedPercent=-5}.Remaining==100,"clamp");
@@ -336,6 +501,20 @@ namespace CodexQuota
                         if (panel.Height!=height || updates!=before+1 || clicked!=1) throw new Exception("hidden update link");
                     }
                     Expect(updates==3,"update banner on weekly, dual and error panels at "+dpi);
+                    panel.UpdateVersion="1.6.1";
+                    panel.Configure(single,false,true,dpi);
+                    var cancel=new Point((int)(270*dpi),(int)(173*dpi));
+                    panel.SetUpdateStep(UpdateStep.Downloading,68);
+                    panel.ClickAt(new Point((int)(55*dpi),cancel.Y));
+                    panel.ClickAt(cancel);
+                    panel.SetUpdateStep(UpdateStep.Verifying);
+                    panel.ClickAt(cancel);
+                    panel.SetUpdateStep(UpdateStep.Installing);
+                    panel.ClickAt(cancel);
+                    Expect(updates==4,"limit cancellation, disable click during verification and setup at "+dpi);
+                    panel.SetUpdateStep(UpdateStep.Rejected);
+                    panel.ClickAt(cancel);
+                    Expect(updates==5,"retry rejected update at "+dpi);
                 }
             }
             Console.WriteLine("Tray size: "+SystemInformation.SmallIconSize);

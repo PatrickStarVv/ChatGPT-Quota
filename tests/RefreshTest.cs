@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Linq;
 
-namespace CodexQuota
+namespace ChatGPTQuota
 {
     // Exercise the real tray event loop with its icon hidden and a compressed refresh interval.
     class RefreshTest
@@ -30,7 +30,7 @@ namespace CodexQuota
                     var value=Field<Snapshot>(tray,"data");
                     if (value==null || value==last || Field<bool>(tray,"busy")) return;
                     last=value;
-                    string tip=Field<NotifyIcon>(tray,"tray").Text;
+                    string tip=Field<NativeTrayIcon>(tray,"tray").Text;
                     Console.WriteLine("{0:HH:mm:ss} {1}",DateTime.Now,tip);
                     if (value.Error!=null || tip!=value.Tip()) { tray.ExitThread(); return; }
                     if (Process.GetProcessesByName("codex").Any(p=>!baseline.Contains(p.Id))) {
