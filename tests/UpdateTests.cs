@@ -71,13 +71,14 @@ namespace ChatGPTQuotaSetup
             using(var key=Registry.CurrentUser.CreateSubKey(newKey)) {
                 key.SetValue("LastUpdateCheck",123L);
                 key.SetValue("LatestVersion","1.5.1");
+                key.SetValue("LatestNotes","1.5.1\nOld notes");
                 key.SetValue("DesktopShortcut",1);
                 key.SetValue("Other","keep");
             }
             Setup.MigrateSettings(oldKey,newKey);
             using(var key=Registry.CurrentUser.OpenSubKey(newKey)) {
                 Check(key.GetValue("RefreshMinutes")==null && key.GetValue("UpdateCheckDays")==null &&
-                      key.GetValue("LastUpdateCheck")==null && key.GetValue("LatestVersion")==null,
+                      key.GetValue("LastUpdateCheck")==null && key.GetValue("LatestVersion")==null && key.GetValue("LatestNotes")==null,
                       "invalid preferences and stale destination caches removed");
                 Check(Object.Equals(key.GetValue("DesktopShortcut"),1) && (string)key.GetValue("Other")=="keep",
                       "migration preserves destination shortcut state and unrelated data");
@@ -88,9 +89,11 @@ namespace ChatGPTQuotaSetup
             }
             using(var key=Registry.CurrentUser.CreateSubKey(newKey)) {
                 key.SetValue("RefreshMinutes",2);
+                key.SetValue("TrayWindowMinutes",300);
                 key.SetValue("UpdateCheckDays",0);
                 key.SetValue("LastUpdateCheck",1L);
                 key.SetValue("LatestVersion","1.6.0");
+                key.SetValue("LatestNotes","1.6.0\nTest release notes");
             }
             Setup.FinishSettings(oldKey,newKey,false,true,true);
             foreach(string name in new[]{oldKey,newKey}) {
@@ -195,6 +198,7 @@ namespace ChatGPTQuotaSetup
                               Object.Equals(key.GetValue("DesktopShortcut"),1),"migration discards update cache but keeps shortcut choice");
                         Check((string)key.GetValue("ChatGPTQuotaTrayPackageTest")=="\""+FileName+"\"","new app startup target");
                         key.SetValue("RefreshMinutes",10);
+                        key.SetValue("TrayWindowMinutes",10080);
                     }
                     int fresh=Find();
                     Check(fresh!=0,"widget restarted after upgrade");
@@ -224,7 +228,8 @@ namespace ChatGPTQuotaSetup
                     Setup.ApplyChange(Dir,FileName,false,true,delegate {return Setup.ReplaceProduct(Product,args[1],withLink);});
                     CheckShortcut(true);
                     using(var testKey=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Settings)) {
-                        Check((int)testKey.GetValue("RefreshMinutes")==10,"post-migration maintenance keeps preferences");
+                        Check((int)testKey.GetValue("RefreshMinutes")==10 && Object.Equals(testKey.GetValue("TrayWindowMinutes"),10080),
+                              "post-migration maintenance keeps refresh and tray preferences");
                         Setup.SyncStartup(Settings,"ChatGPTQuotaTrayPackageTest",FileName,true);
                         Check((string)testKey.GetValue("ChatGPTQuotaTrayPackageTest")=="\""+FileName+"\"","startup setting preserved");
                         Setup.SyncStartup(Settings,"ChatGPTQuotaTrayPackageTest",FileName,false);
@@ -242,6 +247,7 @@ namespace ChatGPTQuotaSetup
                     Check(Find()==0 && !Directory.Exists(Dir),"uninstall removes test widget and never relaunches");
                     using(var key=Registry.CurrentUser.OpenSubKey(Settings))
                         Check(key!=null && Object.Equals(key.GetValue("RefreshMinutes"),10) &&
+                              Object.Equals(key.GetValue("TrayWindowMinutes"),10080) &&
                               Object.Equals(key.GetValue("UpdateCheckDays"),0),"unchecked uninstall keeps user preferences");
                     CheckShortcut(false);
                     Check(Setup.InstallPackage(Product,args[1],withLink,null)==0,"fresh install with desktop shortcut");

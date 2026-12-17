@@ -143,6 +143,33 @@ namespace ChatGPTQuota
                    CompactTip(sample.Tip(now)).EndsWith(ResetAt(b)),"expired window never shows stale reset time");
         }
 
+        static void CheckTraySelection()
+        {
+            var shortWindow=new QuotaWindow {windowDurationMins=300,usedPercent=31};
+            var week=new QuotaWindow {windowDurationMins=10080,usedPercent=82};
+            var sample=new Snapshot {Windows=new[]{week,shortWindow}};
+            Expect(Snapshot.TrayPeriod(null)==300 && Snapshot.TrayPeriod("10080")==300 &&
+                   Snapshot.TrayPeriod(0)==300 && Snapshot.TrayPeriod(10080)==10080,"fixed five-hour default including legacy auto");
+            Expect(sample.HasTrayChoice && sample.TrayRemaining(0)==69 && sample.TrayRemaining(300)==69 &&
+                   sample.TrayRemaining(10080)==18,"tray follows duration even when the weekly window comes first");
+            Expect(sample.TrayRemaining(42)==69 && sample.Tip().Contains("69%") && sample.Tip().Contains("18%"),
+                   "invalid preference falls back to five hours, tooltip retains both windows");
+            shortWindow.usedPercent=100;
+            week.usedPercent=0;
+            Expect(sample.TrayRemaining(0)==0 && sample.TrayRemaining(300)==0 && sample.TrayRemaining(10080)==100,
+                   "five-hour and weekly choices remain fixed after refresh");
+            sample.Windows=new[]{week};
+            Expect(!sample.HasTrayChoice && sample.TrayRemaining(300)==100,"weekly only ignores five-hour preference");
+            sample.Windows=new[]{shortWindow};
+            Expect(!sample.HasTrayChoice && sample.TrayRemaining(10080)==0,"five-hour only ignores weekly preference");
+            sample.Windows=new[]{shortWindow,week};
+            Expect(sample.HasTrayChoice && sample.TrayRemaining(10080)==100,"preferred window returns with both limits");
+            shortWindow.windowDurationMins=60;
+            Expect(!sample.HasTrayChoice && sample.TrayRemaining(10080)==0,"other window pairs keep minimum behavior");
+            Expect(new Snapshot().TrayRemaining(0)==-1 && new Snapshot {Error="offline"}.TrayRemaining(300)==-1,
+                   "missing limits never display fictitious percentages");
+        }
+
         static void CheckCancellation()
         {
             Expect(Query.Read(new CancellationToken(true)).Error=="查询已取消","cancel before client startup");
@@ -171,6 +198,16 @@ namespace ChatGPTQuota
                    Updates.ParseTag("v1.2.3.4")==null && Updates.ParseTag("v1.2.3-rc1")==null,"reject invalid version tags");
             const string release=@"{""tag_name"":""v1.10.0"",""draft"":false,""prerelease"":false}";
             Expect(Updates.ParseRelease(release)==latest,"stable GitHub release");
+            string notes;
+            string signed=Fixture(new string('a',512),3).Replace("notes","- **第一条**\\n- 第二条");
+            Expect(Updates.ParseRelease(signed,out notes)==new Version(1,6,0) && notes=="• 第一条\r\n• 第二条",
+                   "visible plain text only, no signature or Markdown");
+            Expect(ReleaseNotes.FromCache("1.6.0","1.6.0\n"+notes)==notes &&
+                   ReleaseNotes.FromCache("1.6.1","1.6.0\n"+notes)=="","ignore stale notes after version changes");
+            Expect(Updates.ParseRelease(signed.Replace("false","true"),out notes)==null && notes=="" &&
+                   Updates.ParseRelease(release,out notes)==latest && notes=="","ignore draft or absent notes");
+            Expect(ReleaseNotes.Embedded().Length>0 && ReleaseNotes.Format(new string('x',9000)).Length<=8001,
+                   "offline changelog present and remote text bounded");
             Expect(Updates.ParseRelease(release.Replace("false,","true,"))==null &&
                    Updates.ParseRelease(release.Replace("false}","true}"))==null,"ignore drafts and prereleases");
             Expect(Updates.ParseRelease("{}")==null && Updates.ParseRelease(@"{""tag_name"":""v1.10.0""}")==null &&
@@ -259,6 +296,9 @@ namespace ChatGPTQuota
                 tag_name="v"+version, draft=false, prerelease=false, body=body,
                 assets=new[]{new {id=123L, state="uploaded", size=asset.Length, name=asset.Name}}
             });
+            string visible;
+            Expect(Updates.ParseRelease(json,out visible)==version && visible==ReleaseNotes.Embedded(),
+                   "signed release shows the same changelog as the offline installer");
             string temp;
             using(var package=Updates.SelectPackage(json,version))
             using(var file=File.OpenRead(path)) {
@@ -396,6 +436,7 @@ namespace ChatGPTQuota
                 return live.Error==null ? 0 : 1;
             }
             Application.EnableVisualStyles();
+            CheckTraySelection();
             CheckCancellation();
             CheckUpdates();
             CheckSecurity();
@@ -483,7 +524,8 @@ namespace ChatGPTQuota
                     Expect(panel.Minutes==30,"ignore invalid interval at "+dpi);
                     panel.ClickAt(new Point((int)(250*dpi),footer));
                     Expect(clicked==1,"all intervals and manual refresh at "+dpi);
-                    int updates=0;
+                    int updates=0,notesOpened=0;
+                    panel.UpdateNotesClicked+=delegate { notesOpened++; };
                     panel.UpdateClicked+=delegate { updates++; };
                     foreach (var snap in new[]{single,pair,new Snapshot{Error="offline"}}) {
                         panel.Configure(snap,false,true,dpi);
@@ -491,9 +533,11 @@ namespace ChatGPTQuota
                         panel.UpdateVersion="1.10.0";
                         panel.Configure(snap,false,snap!=pair,dpi);
                         int before=updates;
-                        var link=new Point((int)(146*dpi),panel.Height-(int)(80*dpi));
+                        var link=new Point((int)(250*dpi),panel.Height-(int)(80*dpi));
+                        panel.ClickAt(new Point((int)(170*dpi),link.Y));
+                        if(notesOpened!=before+1 || updates!=before) throw new Exception("notes must not download");
                         panel.ClickAt(link);
-                        panel.ClickAt(new Point(link.X,panel.Height-(int)(26*dpi)));
+                        panel.ClickAt(new Point((int)(146*dpi),panel.Height-(int)(26*dpi)));
                         if (updates!=before+1 || panel.Height!=height+40*dpi) throw new Exception("update link or menu dismissal");
                         panel.UpdateVersion=null;
                         panel.Configure(snap,false,true,dpi);
@@ -505,13 +549,14 @@ namespace ChatGPTQuota
                     panel.Configure(single,false,true,dpi);
                     var cancel=new Point((int)(270*dpi),(int)(173*dpi));
                     panel.SetUpdateStep(UpdateStep.Downloading,68);
+                    panel.ClickAt(new Point((int)(170*dpi),cancel.Y));
                     panel.ClickAt(new Point((int)(55*dpi),cancel.Y));
                     panel.ClickAt(cancel);
                     panel.SetUpdateStep(UpdateStep.Verifying);
                     panel.ClickAt(cancel);
                     panel.SetUpdateStep(UpdateStep.Installing);
                     panel.ClickAt(cancel);
-                    Expect(updates==4,"limit cancellation, disable click during verification and setup at "+dpi);
+                    Expect(notesOpened==3 && updates==4,"limit cancellation, disable click during verification and setup at "+dpi);
                     panel.SetUpdateStep(UpdateStep.Rejected);
                     panel.ClickAt(cancel);
                     Expect(updates==5,"retry rejected update at "+dpi);

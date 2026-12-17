@@ -18,7 +18,7 @@ try {
     Copy-Item -LiteralPath .\build\program.ico -Destination $bin
     $pkg=(Get-Content -Raw -Encoding UTF8 -LiteralPath .\package.ps1).Replace('Software\ChatGPTQuotaPackageTest',$settings)
     if (!$pkg.Contains($settings)) {throw 'Test registry isolation failed'}
-    $compilerArgs=@('/nologo','/codepage:65001','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll')
+    $compilerArgs=@('/nologo','/codepage:65001','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','ReleaseNotes.cs','/resource:..\.github\release-notes.md,release-notes.md')
     $exe=Join-Path $bin 'ChatGPT-Quota.exe'
     $legacyExe=Join-Path $bin 'CodexQuota.exe'
     $testPackage=Join-Path $fixture 'package.ps1'
