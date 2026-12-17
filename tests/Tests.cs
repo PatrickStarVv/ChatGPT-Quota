@@ -316,6 +316,17 @@ namespace ChatGPTQuota
         }
         static void CheckSecurity()
         {
+            string path=Path.Combine(Path.GetTempPath(),"Quota Test","ChatGPT-Quota-Setup.exe");
+            var start=UpdatePackage.InstallerStartInfo(path);
+            Expect(start.FileName==path && start.WorkingDirectory==Path.GetDirectoryName(path) &&
+                   start.UseShellExecute && start.Verb=="open" && start.ErrorDialog && start.Arguments=="",
+                   "Windows installer prompts enabled for the verified path");
+            using(var card=new Card(delegate{})) {
+                card.UpdateVersion="1.10.0";
+                card.SetUpdateStep(UpdateStep.NotStarted);
+                Expect(card.AccessibleDescription.Contains("安装程序未启动") && card.AccessibleDescription.Contains("重试启动"),
+                       "launch failure offers explicit retry instead of another download");
+            }
             var v=new Version(1,6,0);
             using(var key=new RSACng(3072))
             using(var input=new MemoryStream(new byte[]{1,2,3})) {
@@ -330,8 +341,13 @@ namespace ChatGPTQuota
                 Expect(!UpdatePackage.Verify(input,v,sig,pub),"forged signature rejected");
                 Expect(!UpdatePackage.Verify(input,v,new byte[0],pub),"empty signature rejected");
                 var text=Fixture(Convert.ToBase64String(sig),3);
-                using(var offer=Updates.SelectPackage(text,v)) {
+                using(var offer=Updates.SelectPackage(text,v))
+                using(var same=Updates.SelectPackage(text,v))
+                using(var changed=new UpdatePackage(v,456,3,sig))
+                using(var other=new UpdatePackage(v,123,3,new byte[384])) {
                     Expect(offer.Source.AbsoluteUri=="https://api.github.com/repositories/1495769106/releases/assets/123","fixed repository asset API");
+                    Expect(offer.Matches(same) && !offer.Matches(null) && !offer.Matches(changed) &&
+                           !offer.Matches(other),"reuse only the identical signed release for retry");
                 }
                 Reject<CryptographicException>(()=>Updates.SelectPackage(text.Replace("RSA-v1","RSA-v2"),v),"missing signature");
                 Reject<CryptographicException>(()=>Updates.SelectPackage(Fixture("invalid",3),v),"malformed signature");
