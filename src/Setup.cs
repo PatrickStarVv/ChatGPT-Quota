@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("ChatGPT Quota 安装程序")]
 [assembly: AssemblyProduct("ChatGPT Quota")]
-[assembly: AssemblyVersion("1.6.1.0")]
+[assembly: AssemblyVersion("1.6.3.0")]
 
 namespace ChatGPTQuotaSetup
 {
@@ -22,7 +22,7 @@ namespace ChatGPTQuotaSetup
         const string Product = "{15657FE8-F8CB-4C4E-B55B-C8B6A622D1CF}";
         const string LegacyComponent = "{CE0DD975-BFCE-4889-BDC6-97E959EB290F}";
         const string AppComponent = "{401AFB17-18CD-4994-8F1F-FD7707907603}";
-        const string Release = "1.6.1";
+        const string Release = "1.6.3";
         const string DisplayName = "ChatGPT Quota";
         const string AppId = "ChatGPT-Quota";
         const string AppName = AppId+".exe";

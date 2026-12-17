@@ -31,6 +31,19 @@ namespace ChatGPTQuota
             public IntPtr Balloon;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct IconIdentifier
+        {
+            public int Size;
+            public IntPtr Window;
+            public uint Id;
+            public Guid Guid;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct IconRect { public int Left,Top,Right,Bottom; }
+
+        [DllImport("shell32.dll",ExactSpelling=true)]
+        static extern int Shell_NotifyIconGetRect([In] ref IconIdentifier icon,out IconRect rect);
         [DllImport("shell32.dll",ExactSpelling=true)]
         static extern bool Shell_NotifyIconW(uint command,[In] ref Data data);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]
@@ -43,6 +56,7 @@ namespace ChatGPTQuota
         bool visible,registered;
         public event Action LeftClick;
         public ContextMenuStrip ContextMenuStrip { get; set; }
+        internal Point PopupAnchor { get; private set; }
 
         public NativeTrayIcon()
         {
@@ -81,14 +95,26 @@ namespace ChatGPTQuota
             registered=Shell_NotifyIconW(Add,ref data) || Shell_NotifyIconW(Modify,ref data);
         }
 
+        Point IconCenter(Point click)
+        {
+            var id=new IconIdentifier { Size=Marshal.SizeOf(typeof(IconIdentifier)),Window=data.Window,Id=data.Id };
+            IconRect r;
+            if(Shell_NotifyIconGetRect(ref id,out r)!=0 || r.Right<=r.Left || r.Bottom<=r.Top) return click;
+            return new Point(r.Left+(r.Right-r.Left)/2,r.Top+(r.Bottom-r.Top)/2);
+        }
+
         protected override void WndProc(ref Message m)
         {
             if(m.Msg==Callback) {
-                if(!visible || m.WParam!=(IntPtr)1) return;
+                if(!visible || m.WParam!=(IntPtr)data.Id || (m.LParam!=(IntPtr)LeftUp && m.LParam!=(IntPtr)RightUp)) return;
+                // Capture before opening the menu. Async completions must not follow the pointer.
+                Point click=Cursor.Position;
+                PopupAnchor=IconCenter(click);
                 if(m.LParam==(IntPtr)LeftUp && LeftClick!=null) LeftClick();
                 if(m.LParam==(IntPtr)RightUp && ContextMenuStrip!=null) {
                     SetForegroundWindow(Handle);
-                    ContextMenuStrip.Show(Cursor.Position);
+                    var size=ContextMenuStrip.GetPreferredSize(Size.Empty);
+                    ContextMenuStrip.Show(TrayMenu.MainPosition(PopupAnchor,size,Screen.FromPoint(PopupAnchor).WorkingArea));
                 }
                 return;
             }
@@ -108,6 +134,13 @@ namespace ChatGPTQuota
 
     internal static class Art
     {
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int key, ref int value, int size);
+        internal static void RoundWindow(IntPtr handle)
+        {
+            int round=2;
+            DwmSetWindowAttribute(handle,33,ref round,4);
+        }
+
         // Share the same thresholds between the taskbar, percentages and bars.
         public static Color Level(int n, bool light)
         {
@@ -220,16 +253,132 @@ namespace ChatGPTQuota
         }
     }
 
-    internal enum UpdateStep { Available, Downloading, Verifying, Failed, Rejected, Installing }
+    // Keep the standard menu's hit testing and keyboard handling.
+    internal sealed class TrayMenu : ToolStripRenderer
+    {
+        internal const float FontSize=10f;
+        const int Gap=4;
+        [DllImport("user32.dll")]
+        static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
+        Color background,foreground,hover,line,highlightText;
+
+        internal void SetTheme(bool light)
+        {
+            bool contrast=SystemInformation.HighContrast;
+            background=contrast ? SystemColors.Menu : light ? Color.FromArgb(250,250,250) : Color.FromArgb(44,44,44);
+            foreground=contrast ? SystemColors.MenuText : light ? Color.FromArgb(28,28,28) : Color.WhiteSmoke;
+            hover=contrast ? SystemColors.Highlight : light ? Color.FromArgb(233,233,233) : Color.FromArgb(65,65,65);
+            line=contrast ? SystemColors.MenuText : light ? Color.Gainsboro : Color.FromArgb(66,66,66);
+            highlightText=contrast ? SystemColors.HighlightText : foreground;
+        }
+
+        internal void Apply(ToolStripDropDownMenu menu,Font font)
+        {
+            menu.Font=font;
+            menu.ShowImageMargin=false;
+            menu.ShowCheckMargin=true;
+            menu.Renderer=this;
+            int pad=(int)Math.Round(font.Height*.22);
+            menu.ItemAdded+=delegate(object sender,ToolStripItemEventArgs e) {
+                var item=e.Item as ToolStripMenuItem;
+                if(item==null) return;
+                item.Padding=new Padding(0,pad,0,pad);
+                if(menu is ContextMenuStrip) item.ShowShortcutKeys=false;
+            };
+            if(!(menu is ContextMenuStrip)) menu.Opened+=delegate { PositionSubmenu(menu); };
+            menu.HandleCreated+=delegate { Art.RoundWindow(menu.Handle); };
+        }
+
+        internal static Point MainPosition(Point icon,Size size,Rectangle work)
+        {
+            var pos=Card.PopupPosition(icon,size,work);
+            if(icon.Y<work.Top || icon.Y>=work.Bottom) return pos;
+            // A side taskbar or the hidden-icons flyout can put the icon far from the bottom.
+            int y=icon.Y-size.Height-20;
+            if(icon.X<work.Left || icon.X>=work.Right) y=icon.Y-size.Height/2;
+            else if(y<work.Top+10) y=icon.Y+20;
+            pos.Y=Math.Max(work.Top+10,Math.Min(y,work.Bottom-size.Height-10));
+            return pos;
+        }
+
+        internal static void AlignSubmenus(ContextMenuStrip menu,Rectangle work)
+        {
+            // Pick one side for the whole menu, after Windows has placed it.
+            int widest=0;
+            foreach(ToolStripItem item in menu.Items) {
+                var parent=item as ToolStripMenuItem;
+                if(parent!=null && parent.Available && parent.HasDropDownItems)
+                    widest=Math.Max(widest,parent.DropDown.GetPreferredSize(Size.Empty).Width);
+            }
+            int right=work.Right-menu.Right, left=menu.Left-work.Left;
+            menu.DefaultDropDownDirection=right>=widest+Gap+10 || right>=left
+                ? ToolStripDropDownDirection.Right : ToolStripDropDownDirection.Left;
+        }
+
+        static void PositionSubmenu(ToolStripDropDownMenu sub)
+        {
+            var item=sub.OwnerItem;
+            if(item==null || item.Owner==null) return;
+            var menu=item.Owner;
+            var work=Screen.FromRectangle(menu.Bounds).WorkingArea;
+            bool left=menu.DefaultDropDownDirection==ToolStripDropDownDirection.Left;
+            int x=left ? menu.Left-sub.Width-Gap : menu.Right+Gap;
+            int row=menu.Top+item.Bounds.Top-sub.Padding.Top;
+            int y=Math.Max(work.Top+10,Math.Min(row,menu.Bottom-sub.Height));
+            if(x<work.Left || x+sub.Width>work.Right || y+sub.Height>work.Bottom) return;
+            // WinForms snaps Location back to the owner item. Move only the existing popup.
+            const uint NoSize=1,NoZOrder=4,NoActivate=16;
+            SetWindowPos(sub.Handle,IntPtr.Zero,x,y,0,0,NoSize|NoZOrder|NoActivate);
+        }
+
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            e.Graphics.Clear(background);
+        }
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if(e.Item.Selected && e.Item.Enabled) {
+                e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+                Art.Box(e.Graphics,hover,4,1,e.Item.Width-8,e.Item.Height-2,5);
+            }
+        }
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            var color=!e.Item.Enabled ? SystemColors.GrayText : e.Item.Selected ? highlightText : foreground;
+            var rect=new Rectangle(e.TextRectangle.X,0,e.TextRectangle.Width,e.Item.Height);
+            TextRenderer.DrawText(e.Graphics,e.Text,e.TextFont,rect,color,
+                TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+        }
+        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+        {
+            e.ArrowColor=e.Item.Selected ? highlightText : foreground;
+            if(e.Item.Owner.DefaultDropDownDirection==ToolStripDropDownDirection.Left)
+                e.Direction=ArrowDirection.Left;
+            base.OnRenderArrow(e);
+        }
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            int mid=e.Item.Height/2;
+            using(var pen=new Pen(line)) e.Graphics.DrawLine(pen,1,mid,e.Item.Width-2,mid);
+        }
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            float u=e.Item.Height/40f,x=e.ImageRectangle.Left+e.ImageRectangle.Width/2f+4*u,y=e.Item.Height/2f;
+            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var pen=new Pen(e.Item.Selected ? highlightText : foreground,Math.Max(1.5f,2*u)))
+                e.Graphics.DrawLines(pen,new[]{new PointF(x-6*u,y),new PointF(x-2*u,y+4*u),new PointF(x+6*u,y-5*u)});
+        }
+    }
+
+    internal enum UpdateStep { Available, Downloading, Verifying, Failed, Rejected, Installing, Current, CheckFailed }
 
     internal sealed class Card : Form
     {
-        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int key, ref int value, int size);
         const int Wide = 316;
         const int Row = 102;
         const int UpdateHeight = 40;
         const int NotesLeft = 139, NotesWidth = 64, ActionLeft = 209, ActionRight = 296;
-        int FooterTop { get { return UpdateTop + (HasUpdate ? UpdateHeight : 0); } }
+        int FooterTop { get { return UpdateTop + (HasBanner ? UpdateHeight : 0); } }
         int Tall { get { return FooterTop + 52; } }
         float scale;
         bool dark;
@@ -241,12 +390,15 @@ namespace ChatGPTQuota
         internal bool ManualUpdate { get; set; }
         UpdateStep step;
         int percent;
-        bool UpdateEnabled { get { return HasUpdate && step!=UpdateStep.Verifying && step!=UpdateStep.Installing; } }
-        bool ShowNotes { get { return HasUpdate && step==UpdateStep.Available; } }
+        internal bool ShowingCheckResult { get { return step==UpdateStep.Current || step==UpdateStep.CheckFailed; } }
+        bool UpdateEnabled { get { return HasBanner && !ShowingCheckResult && step!=UpdateStep.Verifying && step!=UpdateStep.Installing; } }
+        bool ShowNotes { get { return HasBanner && step==UpdateStep.Available; } }
         int ActionStart { get { return step==UpdateStep.Downloading ? 240 : ActionLeft; } }
         string UpdateText {
             get {
                 switch (step) {
+                    case UpdateStep.Current: return "已是最新版本 v"+Updates.Current.ToString(3);
+                    case UpdateStep.CheckFailed: return "检查更新失败，请稍后重试";
                     case UpdateStep.Downloading: return "下载中  "+percent+"%";
                     case UpdateStep.Verifying: return "正在验证签名…";
                     case UpdateStep.Failed: return "更新失败";
@@ -269,7 +421,7 @@ namespace ChatGPTQuota
         }
         internal void SetUpdateStep(UpdateStep value,int progress=0)
         {
-            if ((step!=value || !HasUpdate) && (hover==Target.Update || hover==Target.Notes)) SetHover(Target.None);
+            if ((step!=value || !HasBanner) && (hover==Target.Update || hover==Target.Notes)) SetHover(Target.None);
             step=value;
             percent=Math.Max(0,Math.Min(100,progress));
             DescribeUpdate();
@@ -277,12 +429,12 @@ namespace ChatGPTQuota
         }
         void DescribeUpdate()
         {
-            AccessibleDescription=HasUpdate ? UpdateText+(ShowNotes ? "，按 L 查看更新日志" : "")+
+            AccessibleDescription=HasBanner ? UpdateText+(ShowNotes ? "，按 L 查看更新日志" : "")+
                 (UpdateEnabled ? "，按 U "+UpdateAction : "") : null;
         }
         internal event Action UpdateNotesClicked;
         internal event Action UpdateClicked;
-        bool HasUpdate { get { return !String.IsNullOrEmpty(UpdateVersion); } }
+        bool HasBanner { get { return ShowingCheckResult || !String.IsNullOrEmpty(UpdateVersion); } }
         int UpdateTop { get { return 56 + (data==null ? 1 : Math.Max(1,data.Windows.Length))*Row; } }
         Snapshot data;
         bool busy;
@@ -328,8 +480,7 @@ namespace ChatGPTQuota
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            int round = 2;
-            DwmSetWindowAttribute(Handle,33,ref round,4);
+            Art.RoundWindow(Handle);
         }
 
         internal void SetInterval(int minutes)
@@ -362,6 +513,13 @@ namespace ChatGPTQuota
             Cursor = hover!=Target.None ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
+        internal static Point PopupPosition(Point anchor,Size size,Rectangle area)
+        {
+            int x=Math.Max(area.Left+8,Math.Min(area.Right-size.Width-10,anchor.X-size.Width/2));
+            int y=anchor.Y<area.Top ? area.Top+10 : area.Bottom-size.Height-10;
+            return new Point(x,Math.Max(area.Top,y));
+        }
+
         public void Present(Snapshot snap, bool loading, Point anchor, string tip)
         {
             bool light = true;
@@ -369,10 +527,7 @@ namespace ChatGPTQuota
                 light = (int)Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1) != 0;
             } catch (Exception) {}
             Configure(snap,loading,!light,scale,tip);
-            Rectangle area=Screen.FromPoint(anchor).WorkingArea;
-            int x=Math.Max(area.Left+8,Math.Min(area.Right-Width-10,anchor.X-Width/2));
-            int y=anchor.Y<area.Top ? area.Top+10 : area.Bottom-Height-10;
-            Location=new Point(x,y);
+            Location=PopupPosition(anchor,Size,Screen.FromPoint(anchor).WorkingArea);
             if (!Visible) { Show(); Activate(); }
         }
         public void Configure(Snapshot snap, bool loading, bool night, float dpi, string tip=null)
@@ -443,12 +598,12 @@ namespace ChatGPTQuota
                 }
             }
             int top=FooterTop;
-            if (HasUpdate) {
+            if (HasBanner) {
                 int y=UpdateTop;
-                bool error=step==UpdateStep.Failed || step==UpdateStep.Rejected;
+                bool error=step==UpdateStep.Failed || step==UpdateStep.Rejected || step==UpdateStep.CheckFailed;
                 Color link=error ? Art.Level(0,!dark) : dark ? accent : Color.FromArgb(0,105,78);
                 Art.Box(g,Color.FromArgb(23,link),20,y,276,30,8);
-                Write(g,UpdateText,link,12,29,y,ShowNotes ? NotesLeft-29 : 177,30,true);
+                Write(g,UpdateText,link,12,29,y,ShowingCheckResult ? 258 : ShowNotes ? NotesLeft-29 : 177,30,true);
                 if (ShowNotes) {
                     if (hover==Target.Notes) Art.Box(g,Color.FromArgb(23,link),NotesLeft,y,NotesWidth,30,6);
                     Write(g,"更新日志",link,12,NotesLeft,y,NotesWidth,30,align:StringAlignment.Center);

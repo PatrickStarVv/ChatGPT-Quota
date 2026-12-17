@@ -7,7 +7,7 @@ using System.Security.Cryptography;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.6.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.3.0")]
 [assembly: System.Reflection.AssemblyTitle("ChatGPT Quota")]
 [assembly: System.Reflection.AssemblyProduct("ChatGPT Quota")]
 
@@ -40,6 +40,8 @@ namespace ChatGPTQuota
         const string TrayWindowKey = "TrayWindowMinutes";
         readonly NativeTrayIcon tray = new NativeTrayIcon();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
+        readonly TrayMenu menuStyle=new TrayMenu();
+        readonly Font menuFont=new Font("Microsoft YaHei UI",TrayMenu.FontSize);
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval=15000 };
         readonly Card card;
         readonly ToolStripMenuItem startup;
@@ -58,7 +60,6 @@ namespace ChatGPTQuota
         bool installerOpen, canceled;
         int cleanupAttempts=3;
         Snapshot data;
-        Point anchor;
         bool busy, closed;
         int displayed = -2;
         bool lightTaskbar;
@@ -99,36 +100,39 @@ namespace ChatGPTQuota
                 try { card.BeginInvoke((Action)RequestExit); }
                 catch(InvalidOperationException) { }
             },null,Timeout.Infinite,true);
-            menu.ShowImageMargin = false;
-            menu.ShowCheckMargin = true;
+            menuStyle.Apply(menu,menuFont);
             menu.Items.Add(IntervalMenu());
             checkNow = new ToolStripMenuItem(NowLabel,null,delegate { CheckForUpdates(true); });
             startup = new ToolStripMenuItem("开机自启",null,ToggleStartup);
             var updates=new ToolStripMenuItem("检查更新");
             var choices=(ToolStripDropDownMenu)updates.DropDown;
-            choices.ShowImageMargin=false;
-            choices.ShowCheckMargin=true;
+            menuStyle.Apply(choices,menuFont);
             choices.Items.Add(checkNow);
             choices.Items.Add(new ToolStripSeparator());
             AddUpdateChoice(choices,"每天",1);
             AddUpdateChoice(choices,"每周",7);
             AddUpdateChoice(choices,"永不",0);
             choices.Items.Add(new ToolStripSeparator());
-            choices.Items.Add("v"+Updates.Current.ToString(3)+" 更新日志",null,delegate { ShowNotes(null); });
+            string version="v"+Updates.Current.ToString(3);
+            choices.Items.Add(version,null,delegate { ShowNotes(null); }).AccessibleName=version+" 更新日志";
             menu.Items.Add(updates);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(startup);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出小组件",null,delegate { RequestExit(); });
-            menu.Opening += delegate { card.Hide(); startup.Checked=IsStartup(); };
+            menu.Opening += delegate {
+                card.Hide();
+                menuStyle.SetTheme(Art.LightTaskbar());
+                startup.Checked=IsStartup();
+            };
+            menu.Opened+=delegate { TrayMenu.AlignSubmenus(menu,Screen.FromRectangle(menu.Bounds).WorkingArea); };
             tray.ContextMenuStrip=menu;
             tray.LeftClick += delegate {
                 if (exiting || closed) return;
                 if (card.Visible) { card.Hide(); return; }
                 UpdateNotice();
-                anchor=Cursor.Position;
                 Check();
-                card.Present(data,busy,anchor,tray.Text);
+                PresentCard();
             };
             SystemEvents.UserPreferenceChanged+=OnThemeChanged;
             SystemEvents.DisplaySettingsChanged+=OnThemeChanged;
@@ -175,10 +179,9 @@ namespace ChatGPTQuota
         {
             bool available=data!=null && data.HasTrayChoice;
             if(available && trayDisplay==null) {
-                trayDisplay=new ToolStripMenuItem("托盘显示");
+                trayDisplay=new ToolStripMenuItem("额度周期");
                 var list=(ToolStripDropDownMenu)trayDisplay.DropDown;
-                list.ShowImageMargin=false;
-                list.ShowCheckMargin=true;
+                menuStyle.Apply(list,menuFont);
                 AddTrayChoice(list,"5小时",QuotaWindow.FiveHours);
                 AddTrayChoice(list,"周额度",QuotaWindow.Week);
                 menu.Items.Insert(0,trayDisplay);
@@ -196,7 +199,7 @@ namespace ChatGPTQuota
                 UpdateDisplay();
                 try { Registry.SetValue(SettingsKey,TrayWindowKey,minutes,RegistryValueKind.DWord); }
                 catch(Exception) {
-                    MessageBox.Show("无法保存托盘显示设置，本次运行仍将使用新设置。","ChatGPT 额度");
+                    MessageBox.Show("无法保存额度周期，本次运行仍将使用新设置。","ChatGPT 额度");
                 }
             };
             list.Items.Add(choice);
@@ -206,8 +209,7 @@ namespace ChatGPTQuota
         {
             var intervals=new ToolStripMenuItem("刷新间隔");
             var list=(ToolStripDropDownMenu)intervals.DropDown;
-            list.ShowImageMargin=false;
-            list.ShowCheckMargin=true;
+            menuStyle.Apply(list,menuFont);
             foreach(int minutes in Card.Choices) {
                 string label=minutes+" 分钟";
                 var choice=new ToolStripMenuItem((minutes<10 ? "  " : "")+label) {
@@ -248,13 +250,18 @@ namespace ChatGPTQuota
             choices.Items.Add(item);
         }
 
+        void PresentCard()
+        {
+            card.Present(data,busy,tray.PopupAnchor,tray.Text);
+        }
+
         void UpdateNotice(bool manual=false)
         {
             string notice=updateDays==0 && !manual && transfer==null && !installerOpen ? null : availableVersion;
-            if (card.UpdateVersion==notice) return;
+            if (card.UpdateVersion==notice && !card.ShowingCheckResult) return;
             card.UpdateVersion=notice;
             card.SetUpdateStep(UpdateStep.Available);
-            if (card.Visible) card.Present(data,busy,anchor,tray.Text);
+            if (card.Visible) PresentCard();
         }
 
         void CheckAutomaticUpdates()
@@ -374,23 +381,23 @@ namespace ChatGPTQuota
                     UpdateNotice();
                 }
             }
-            if (!manual) return;
-            const string title="ChatGPT Quota · 检查更新";
-            if (latest==null) MessageBox.Show("检查更新失败，请稍后重试。",title);
-            else ShowNotes(availableVersion,availableVersion!=null || latest.ToString()==Updates.Current.ToString(3));
+            if (!manual || notesDialog!=null) return;
+            // Now uses the same tray card as a left click. Only explicit log requests open a dialog.
+            UpdateNotice(true);
+            card.SetUpdateStep(latest==null ? UpdateStep.CheckFailed :
+                availableVersion==null ? UpdateStep.Current : UpdateStep.Available);
+            PresentCard();
         }
 
-        void ShowNotes(string version,bool checkedNow=false)
+        void ShowNotes(string version)
         {
             if(closed || exiting || notesDialog!=null) return;
             bool newer=version!=null;
-            string title=newer ? "新版本 v"+version :
-                (checkedNow ? "已是最新版本 v" : "当前版本 v")+Updates.Current.ToString(3);
+            string title=newer ? "新版本 v"+version : "当前版本 v"+Updates.Current.ToString(3);
             string content=newer ? availableNotes : ReleaseNotes.Embedded();
-            if(checkedNow) anchor=Cursor.Position;
             card.Hide();
             using(var dialog=new Form {
-                Text="ChatGPT Quota  ·  更新日志", StartPosition=FormStartPosition.CenterScreen,
+                Text="ChatGPT Quota  ·  更新日志", StartPosition=FormStartPosition.Manual,
                 FormBorderStyle=FormBorderStyle.FixedDialog, MaximizeBox=false, MinimizeBox=false,
                 AutoScaleMode=AutoScaleMode.None, BackColor=Color.White, ForeColor=Color.FromArgb(23,35,46)
             })
@@ -404,6 +411,7 @@ namespace ChatGPTQuota
                 var body=ReleaseNotes.AddBody(dialog,content,px(24),px(63),px(448),px(200),font);
                 int y=body.Bottom+px(22);
                 dialog.ClientSize=new Size(px(496),y+px(54));
+                dialog.Location=Card.PopupPosition(tray.PopupAnchor,dialog.Size,Screen.FromPoint(tray.PopupAnchor).WorkingArea);
                 var cancel=new Button {Text=newer ? "稍后" : "关闭", DialogResult=DialogResult.Cancel,
                     Bounds=new Rectangle(px(newer ? 268 : 376),y,px(96),px(34)),TabIndex=0};
                 dialog.Controls.Add(cancel);
@@ -424,7 +432,7 @@ namespace ChatGPTQuota
             if(closed || exiting || installerOpen || transfer!=null || version!=availableVersion) return;
             UpdateNotice(true);
             card.SetUpdateStep(UpdateStep.Available);
-            card.Present(data,busy,anchor,tray.Text);
+            PresentCard();
             StartUpdate();
         }
 
@@ -502,7 +510,7 @@ namespace ChatGPTQuota
                 iconPixels=pixels;
                 if (old!=null) old.Dispose();
             }
-            if (card.Visible) card.Present(data,busy,anchor,tray.Text);
+            if (card.Visible) PresentCard();
         }
 
         protected override void Dispose(bool disposing)
@@ -522,6 +530,7 @@ namespace ChatGPTQuota
                 if (current!=null) current.Dispose();
                 card.Dispose();
                 menu.Dispose();
+                menuFont.Dispose();
             }
             base.Dispose(disposing);
         }
