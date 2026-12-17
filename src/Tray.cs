@@ -7,7 +7,7 @@ using System.Security.Cryptography;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.6.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.4.0")]
 [assembly: System.Reflection.AssemblyTitle("ChatGPT Quota")]
 [assembly: System.Reflection.AssemblyProduct("ChatGPT Quota")]
 
@@ -57,6 +57,7 @@ namespace ChatGPTQuota
         Form notesDialog;
         bool checkingUpdates;
         CancellationTokenSource transfer;
+        UpdatePackage pendingInstaller;
         bool installerOpen, canceled;
         int cleanupAttempts=3;
         Snapshot data;
@@ -255,12 +256,14 @@ namespace ChatGPTQuota
             card.Present(data,busy,tray.PopupAnchor,tray.Text);
         }
 
+        UpdateStep OfferStep { get { return pendingInstaller==null ? UpdateStep.Available : UpdateStep.NotStarted; } }
+
         void UpdateNotice(bool manual=false)
         {
-            string notice=updateDays==0 && !manual && transfer==null && !installerOpen ? null : availableVersion;
+            string notice=updateDays==0 && !manual && transfer==null && !installerOpen && pendingInstaller==null ? null : availableVersion;
             if (card.UpdateVersion==notice && !card.ShowingCheckResult) return;
             card.UpdateVersion=notice;
-            card.SetUpdateStep(UpdateStep.Available);
+            card.SetUpdateStep(OfferStep);
             if (card.Visible) PresentCard();
         }
 
@@ -292,7 +295,9 @@ namespace ChatGPTQuota
             transfer=operation;
             canceled=false;
             checkNow.Enabled=false;
-            card.SetUpdateStep(UpdateStep.Downloading);
+            var cached=pendingInstaller;
+            pendingInstaller=null;
+            card.SetUpdateStep(cached==null ? UpdateStep.Downloading : UpdateStep.Verifying);
             IProgress<int> progress=new Progress<int>(delegate(int value) {
                 if(!closed && !exiting && transfer==operation && !token.IsCancellationRequested)
                     card.SetUpdateStep(value<0 ? UpdateStep.Verifying : UpdateStep.Downloading,value);
@@ -300,29 +305,35 @@ namespace ChatGPTQuota
             UpdatePackage package=null;
             Process installer=null;
             try {
-                package=await Task.Run(()=>Updates.Download(wanted,token,progress.Report));
+                package=await Task.Run(()=>Updates.Download(wanted,token,progress.Report,cached));
                 token.ThrowIfCancellationRequested();
                 card.SetUpdateStep(UpdateStep.Verifying);
-                await package.CheckAttachmentAsync();
+                if(package!=cached) await package.CheckAttachmentAsync();
                 token.ThrowIfCancellationRequested();
                 if(closed || exiting) return;
-                installer=package.Launch();
+                try { installer=package.Launch(); }
+                catch(System.ComponentModel.Win32Exception) { /* The shell did not start setup. */ }
+                if(installer==null) {
+                    // No automatic retry. A shell refusal does not imply the user canceled the download.
+                    pendingInstaller=package;
+                    card.SetUpdateStep(UpdateStep.NotStarted);
+                    return;
+                }
                 installerOpen=true;
                 card.SetUpdateStep(UpdateStep.Installing);
             } catch(Exception ex) {
                 if(!closed && !exiting) {
-                    bool declined=ex is System.ComponentModel.Win32Exception &&
-                        ((System.ComponentModel.Win32Exception)ex).NativeErrorCode==1223;
-                    card.SetUpdateStep(canceled || declined ? UpdateStep.Available :
+                    card.SetUpdateStep(canceled ? UpdateStep.Available :
                         ex is CryptographicException ? UpdateStep.Rejected : UpdateStep.Failed);
-                    if(!canceled && !declined && !card.Visible)
+                    if(!canceled && !card.Visible)
                         MessageBox.Show(ex is CryptographicException ? "签名验证失败，已阻止安装。" :
                             "更新失败，请重新检查更新。","ChatGPT Quota");
                 }
             } finally {
                 transfer=null;
                 operation.Dispose();
-                if(installer==null && package!=null) package.Dispose();
+                if(cached!=null && cached!=package) cached.Dispose();
+                if(installer==null && package!=null && package!=pendingInstaller) package.Dispose();
                 if(!closed && !exiting) checkNow.Enabled=!checkingUpdates && !installerOpen;
                 if(exiting && !busy && !closed) ExitThread();
             }
@@ -372,6 +383,10 @@ namespace ChatGPTQuota
                 string available=latest>Updates.Current ? latest.ToString() : null;
                 if(available==null) notes="";
                 if (available!=availableVersion || notes!=availableNotes) {
+                    if(available!=availableVersion && pendingInstaller!=null) {
+                        pendingInstaller.Dispose();
+                        pendingInstaller=null;
+                    }
                     availableVersion=available;
                     availableNotes=notes;
                     try {
@@ -385,7 +400,7 @@ namespace ChatGPTQuota
             // Now uses the same tray card as a left click. Only explicit log requests open a dialog.
             UpdateNotice(true);
             card.SetUpdateStep(latest==null ? UpdateStep.CheckFailed :
-                availableVersion==null ? UpdateStep.Current : UpdateStep.Available);
+                availableVersion==null ? UpdateStep.Current : OfferStep);
             PresentCard();
         }
 
@@ -459,7 +474,7 @@ namespace ChatGPTQuota
         async void Refresh()
         {
             if (busy || closed || exiting) return;
-            if(cleanupAttempts>0 && transfer==null && !installerOpen) {
+            if(cleanupAttempts>0 && transfer==null && !installerOpen && pendingInstaller==null) {
                 if(UpdatePackage.CleanupPending()) cleanupAttempts--;
                 else cleanupAttempts=0;
             }
@@ -519,6 +534,7 @@ namespace ChatGPTQuota
             if (disposing) {
                 stopRegistration.Unregister(null);
                 stopSignal.Dispose();
+                if(pendingInstaller!=null) pendingInstaller.Dispose();
                 if (busy && !exiting) shutdown.Cancel();
                 if (transfer!=null) transfer.Cancel();
                 shutdown.Dispose();

@@ -147,14 +147,25 @@ namespace ChatGPTQuota
             }
         }
 
+        internal bool Matches(UpdatePackage other)
+        {
+            return other!=null && version==other.version && Source==other.Source && Length==other.Length &&
+                Convert.ToBase64String(signature)==Convert.ToBase64String(other.signature);
+        }
+
+        internal static ProcessStartInfo InstallerStartInfo(string path)
+        {
+            // ShellExecute can return ERROR_CANCELLED without ever showing a prompt
+            // when the framework suppresses the shell UI.
+            return new ProcessStartInfo(path) {
+                WorkingDirectory=Path.GetDirectoryName(path), UseShellExecute=true, Verb="open", ErrorDialog=true
+            };
+        }
+
         internal Process Launch()
         {
             using(OpenVerified()) {
-                var p=Process.Start(new ProcessStartInfo(PathName) {
-                    WorkingDirectory=folder, UseShellExecute=true, Verb="open"
-                });
-                if(p==null) throw new IOException();
-                return p;
+                return Process.Start(InstallerStartInfo(PathName));
             }
         }
 

@@ -158,12 +158,15 @@ namespace ChatGPTQuota
             } catch(Exception) {notes="";return null;}
         }
 
-        internal static UpdatePackage Download(Version wanted, CancellationToken token, Action<int> progress)
+        internal static UpdatePackage Download(Version wanted, CancellationToken token, Action<int> progress,
+                                               UpdatePackage cached=null)
         {
             // Refetch, even for cached badges. A newly published version needs a fresh click.
             string json=Latest(token);
             if(ParseRelease(json)!=wanted) throw new InvalidDataException("Release changed");
             var package=SelectPackage(json,wanted);
+            // Retry only the exact release still offered by GitHub. Launch re-verifies the file.
+            if(package.Matches(cached)) return cached;
             try {
                 Read(package.Source,true,token,delegate(Stream stream,long size) {
                     if(size>=0 && size!=package.Length) throw new InvalidDataException();

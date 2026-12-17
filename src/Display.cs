@@ -370,7 +370,7 @@ namespace ChatGPTQuota
         }
     }
 
-    internal enum UpdateStep { Available, Downloading, Verifying, Failed, Rejected, Installing, Current, CheckFailed }
+    internal enum UpdateStep { Available, Downloading, Verifying, Failed, Rejected, NotStarted, Installing, Current, CheckFailed }
 
     internal sealed class Card : Form
     {
@@ -403,6 +403,7 @@ namespace ChatGPTQuota
                     case UpdateStep.Verifying: return "正在验证签名…";
                     case UpdateStep.Failed: return "更新失败";
                     case UpdateStep.Rejected: return "签名验证失败";
+                    case UpdateStep.NotStarted: return "安装程序未启动";
                     case UpdateStep.Installing: return "已验证，等待安装";
                     default: return "新版本 v"+UpdateVersion;
                 }
@@ -413,6 +414,7 @@ namespace ChatGPTQuota
                 switch (step) {
                     case UpdateStep.Available: return ManualUpdate ? "GitHub" : "立即更新";
                     case UpdateStep.Downloading: return "取消";
+                    case UpdateStep.NotStarted: return "重试启动";
                     case UpdateStep.Rejected:
                     case UpdateStep.Failed: return "重试";
                     default: return "";
@@ -600,7 +602,7 @@ namespace ChatGPTQuota
             int top=FooterTop;
             if (HasBanner) {
                 int y=UpdateTop;
-                bool error=step==UpdateStep.Failed || step==UpdateStep.Rejected || step==UpdateStep.CheckFailed;
+                bool error=step==UpdateStep.Failed || step==UpdateStep.Rejected || step==UpdateStep.NotStarted || step==UpdateStep.CheckFailed;
                 Color link=error ? Art.Level(0,!dark) : dark ? accent : Color.FromArgb(0,105,78);
                 Art.Box(g,Color.FromArgb(23,link),20,y,276,30,8);
                 Write(g,UpdateText,link,12,29,y,ShowingCheckResult ? 258 : ShowNotes ? NotesLeft-29 : 177,30,true);
