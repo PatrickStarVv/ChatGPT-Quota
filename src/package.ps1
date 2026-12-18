@@ -1,4 +1,4 @@
-﻿param([switch]$TestPackage)
+﻿param([switch]$TestPackage,[switch]$TestPreviousLayout)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 
@@ -62,6 +62,7 @@ try {
         $name='ChatGPTQuotaPackageTest'
         $runName='ChatGPTQuotaTrayPackageTest'
     }
+    $withUninstallLink = !($TestPackage -and $TestPreviousLayout)
     $cab=Join-Path $build 'payload.cab'
     # CAB members match MSI File identifiers, which cannot contain a hyphen.
     $member=Join-Path $build 'WidgetExe'
@@ -99,7 +100,7 @@ CREATE TABLE ~Shortcut~ (~Shortcut~ CHAR(72) NOT NULL, ~Directory_~ CHAR(72) NOT
     Add-InstallerProperty 'ProductName' $name
     Add-InstallerProperty 'ProductLanguage' '1033'
     Add-InstallerProperty 'Manufacturer' 'ChatGPT Quota'
-    Add-InstallerProperty 'ProductVersion' '1.7.0'
+    Add-InstallerProperty 'ProductVersion' '1.7.1'
     Add-InstallerProperty 'ARPNOMODIFY' '1'
     Add-InstallerProperty 'ARPNOREPAIR' '1'
     Add-InstallerProperty 'ARPPRODUCTICON' 'Quota.ico'
@@ -133,6 +134,21 @@ CREATE TABLE ~Shortcut~ (~Shortcut~ CHAR(72) NOT NULL, ~Directory_~ CHAR(72) NOT
         } else {
             Add-InstallerRow 'InstallExecuteSequence' 'Action,Sequence' @($action,$index)
         }
+    }
+    if ($withUninstallLink) {
+        # One visible per-user entry. MSI still owns the files and rollback data.
+        Add-InstallerProperty 'ARPSYSTEMCOMPONENT' '1'
+        $arpKey='Software\Microsoft\Windows\CurrentVersion\Uninstall\ChatGPT-Quota'
+        if ($TestPackage) { $arpKey='Software\Microsoft\Windows\CurrentVersion\Uninstall\'+$name }
+        $entry=@{
+            DisplayName=$name; DisplayVersion='[ProductVersion]'; Publisher='ChatGPT Quota'
+            DisplayIcon='"[#WidgetExe]",0'; InstallLocation='[INSTALLDIR]'
+            UninstallString='"[#WidgetExe]" --uninstall'; NoModify='#1'; NoRepair='#1'
+        }
+        foreach ($field in $entry.Keys) {
+            Add-InstallerRow 'Registry' 'Registry,Root,Key,Name,Value,Component_' @(('Arp'+$field),1,$arpKey,$field,$entry[$field],'App')
+        }
+        Add-InstallerRow 'Shortcut' 'Shortcut,Directory_,Name,Component_,Target,Arguments,WkDir' @('UninstallLink','INSTALLDIR','UNINST~1|Uninstall','App','[#WidgetExe]','--uninstall','SystemFolder')
     }
     Invoke-InstallerMember $database 'Commit'
     [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($summary)

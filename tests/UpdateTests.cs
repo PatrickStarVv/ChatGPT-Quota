@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using Microsoft.Win32;
+using System.Runtime.InteropServices;
 
 namespace ChatGPTQuotaSetup
 {
@@ -14,6 +15,7 @@ namespace ChatGPTQuotaSetup
         static readonly string Dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Update Test");
         static readonly string OldDir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Old Test");
         static readonly string NewLink=Path.Combine(Dir,"ChatGPT Quota.lnk");
+        static readonly string UninstallLink=Path.Combine(Dir,"Uninstall.lnk");
         static readonly string PreviewLink=Path.Combine(Dir,"ChatGPT 额度.lnk");
         static readonly string OldLink=Path.Combine(Dir,"CodexQuota.lnk");
         static readonly string FileName=Path.Combine(Dir,"ChatGPT-Quota.exe");
@@ -74,16 +76,56 @@ namespace ChatGPTQuotaSetup
                 key.SetValue("LatestVersion","1.6.0");
                 key.SetValue("LatestNotes","1.6.0\nTest release notes");
             }
-            Setup.FinishSettings(oldKey,newKey,false,false,false);
+            Setup.FinishSettings(oldKey,newKey,false);
             using(var key=Registry.CurrentUser.OpenSubKey(newKey))
                 Check(Object.Equals(key.GetValue("UpdateCheckDays"),0) && Object.Equals(key.GetValue("TrayWindowMinutes"),300),
                       "normal upgrade keeps preferences");
-            Setup.FinishSettings(oldKey,newKey,false,true,true);
+            Setup.ClearSettings(oldKey);
+            Setup.ClearSettings(newKey);
             foreach(string name in new[]{oldKey,newKey}) {
                 using(var key=Registry.CurrentUser.OpenSubKey(name))
                     Check(key!=null && key.ValueCount==1 && (string)key.GetValue("Other")=="keep",
                           "checked uninstall clears only known widget settings in "+(name==oldKey?"legacy":"current")+" key");
             }
+        }
+        const string UninstallRoot=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
+        const string Entry=UninstallRoot+"ChatGPTQuotaPackageTest";
+        [DllImport("msi.dll",CharSet=CharSet.Unicode)] static extern int MsiQueryProductState(string product);
+        static void TestDialog(string command,string choice)
+        {
+            var info=new ProcessStartInfo(FileName,command) { UseShellExecute=false,CreateNoWindow=true,
+                WorkingDirectory=Environment.SystemDirectory };
+            info.EnvironmentVariables["QUOTA_TEST_CHOICE"]=choice;
+            string receipt=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-"+Guid.NewGuid().ToString("N")+".txt");
+            info.EnvironmentVariables["QUOTA_TEST_RECEIPT"]=receipt;
+            using(var p=Process.Start(info)) {
+                Check(p.WaitForExit(15000) && p.ExitCode==0,"dialog completed: "+choice);
+            }
+            Check(SpinWait.SpinUntil(()=>File.Exists(receipt),8000),"confirmation shown: "+choice);
+            string worker=File.ReadAllText(receipt);
+            File.Delete(receipt);
+            Check(Path.GetFileName(worker).StartsWith("ChatGPTQuota-Uninstall-") &&
+                SpinWait.SpinUntil(()=>!File.Exists(worker),25000),"temporary uninstall worker removed: "+choice);
+            if(choice=="cancel" || choice=="fail") return;
+            Check(MsiQueryProductState(Product)==-1 && !File.Exists(FileName),"MSI completed and removed the executable");
+            Check(Registry.CurrentUser.OpenSubKey(Entry)==null,"Apps entry removed");
+        }
+        static string CheckUninstallLink()
+        {
+            Check(File.Exists(UninstallLink),"Uninstall.lnk installed independently of the desktop link");
+            dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            dynamic link=shell.CreateShortcut(UninstallLink);
+            string target=link.TargetPath;
+            string args=link.Arguments;
+            Check(String.Equals(target,FileName,StringComparison.OrdinalIgnoreCase) && args=="--uninstall",
+                  "shortcut points to installed app in uninstall mode");
+            using(var key=Registry.CurrentUser.OpenSubKey(Entry))
+                Check(key!=null && Object.Equals(key.GetValue("UninstallString"),"\""+FileName+"\" --uninstall") &&
+                      Object.Equals(key.GetValue("DisplayVersion"),"1.7.1"),"Windows settings runs the same command");
+            using(var key=Registry.CurrentUser.OpenSubKey(UninstallRoot+Product))
+                Check(key==null || Object.Equals(key.GetValue("SystemComponent"),1),"no duplicate MSI item");
+            Console.WriteLine("Link size: "+new FileInfo(UninstallLink).Length+" bytes");
+            return args;
         }
         static void CheckShortcut(bool expected)
         {
@@ -110,8 +152,8 @@ namespace ChatGPTQuotaSetup
         {
             try {
                 Guid runId;
-                if (args.Length!=4 || !Guid.TryParseExact(args[2],"N",out runId) || Directory.Exists(Dir) || Directory.Exists(OldDir))
-                    throw new Exception("Expected three test packages, a run ID and fresh test directories");
+                if (args.Length!=5 || !Guid.TryParseExact(args[2],"N",out runId) || Directory.Exists(Dir) || Directory.Exists(OldDir))
+                    throw new Exception("Expected four test packages, a run ID and fresh test directories");
                 string OldSettings=@"Software\CodexQuotaPackageTest"+runId.ToString("N");
                 string Settings=@"Software\ChatGPTQuotaPackageTest"+runId.ToString("N");
                 Check(Setup.IsLegacy("1.5.1") && !Setup.IsLegacy("1.6.0") && !Setup.IsLegacy(null),"old filenames only before 1.6");
@@ -146,7 +188,7 @@ namespace ChatGPTQuotaSetup
                         try {
                             Setup.ApplyChange(Dir,previous,false,true,delegate {
                                 return Setup.InstallPackage(Product,args[1]+".missing",withLink,Legacy);
-                            },delegate { Setup.FinishSettings(OldSettings,Settings,true,false,false); });
+                            },delegate { Setup.FinishSettings(OldSettings,Settings,true); });
                         } catch(IOException) { rejected=true; }
                         using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(OldSettings)) {
                             Check(rejected && old.HasExited && Find(previous)!=0 && File.Exists(previousLink)
@@ -157,7 +199,7 @@ namespace ChatGPTQuotaSetup
                             Check(Find(previous)==0,"previous instance exited before MSI");
                             return Setup.InstallPackage(Product,args[1],opt+migration.Options(false,true),Legacy);
                         },delegate {
-                            Setup.FinishSettings(OldSettings,Settings,true,false,false);
+                            Setup.FinishSettings(OldSettings,Settings,true);
                             migration.Finish(false,true);
                         });
                     }
@@ -205,6 +247,7 @@ namespace ChatGPTQuotaSetup
                     Check(rolledBack && File.Exists(FileName) && Find()!=0,"missing update rejected before removal");
                     Setup.ApplyChange(Dir,FileName,false,true,delegate {return Setup.InstallPackage(Product,args[1],withoutLink,"1.7.0");});
                     CheckShortcut(false);
+                    CheckUninstallLink();
                     Setup.ApplyChange(Dir,FileName,false,true,delegate {return Setup.ReplaceProduct(Product,args[1],withLink);});
                     CheckShortcut(true);
                     using(var testKey=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Settings)) {
@@ -221,8 +264,7 @@ namespace ChatGPTQuotaSetup
                     Setup.ApplyChange(Dir,FileName,false,false,delegate {return 0;});
                     Check(Find()==0,"unchecked launch option respected");
                     Setup.ApplyChange(Dir,FileName,false,true,delegate {return 0;});
-                    Setup.ApplyChange(Dir,FileName,true,true,delegate {return Msi("/x "+Product);},
-                        delegate {Setup.FinishSettings(OldSettings,Settings,false,true,false);});
+                    Setup.ApplyChange(Dir,FileName,true,true,delegate {return Msi("/x "+Product);});
                     installed=false;
                     Check(Find()==0 && !Directory.Exists(Dir),"uninstall removes test widget and never relaunches");
                     using(var key=Registry.CurrentUser.OpenSubKey(Settings))
@@ -240,7 +282,7 @@ namespace ChatGPTQuotaSetup
                     Check(Msi("/x "+Product+conflict.Options(true,false))==0,"remove product with replaced shortcut");
                     conflict.Finish(true,false);
                     installed=false;
-                    Check(File.ReadAllText(replaced)=="unrelated","unrelated shortcut preserved");
+                    Check(File.ReadAllText(replaced)=="unrelated" && !File.Exists(UninstallLink),"preserve other shortcut but remove Uninstall.lnk");
                     File.Delete(replaced);
                     Directory.Delete(Dir,false);
 
@@ -300,7 +342,7 @@ namespace ChatGPTQuotaSetup
                     Setup.ApplyChange(Dir,FileName,false,false,delegate {
                         return Setup.InstallPackage(Product,args[1],opt+preview.Options(false,true),"1.6.0");
                     },delegate {
-                        Setup.FinishSettings(OldSettings,Settings,false,false,false);
+                        Setup.FinishSettings(OldSettings,Settings,false);
                         preview.Finish(false,true);
                     });
                     CheckShortcut(true);
@@ -342,6 +384,83 @@ namespace ChatGPTQuotaSetup
                     Check(!File.Exists(PreviewLink) && File.ReadAllText(NewLink)=="other","cleanup preserves only unrelated shortcut");
                     File.Delete(NewLink);
                     Directory.Delete(Dir,false);
+                    string bare="INSTALLDIR=\""+Dir+"\" AUTOSTART=0 DESKTOPSHORTCUT=0";
+                    Check(Msi("/i \""+args[4]+"\" "+bare)==0,"install v1.7.0 without shortcuts or startup");
+                    installed=true;
+                    Check(!File.Exists(UninstallLink),"previous version has no uninstall link");
+                    using(var key=Registry.CurrentUser.CreateSubKey(Settings)) {
+                        key.SetValue("RefreshMinutes",15);
+                        key.SetValue("UpdateCheckDays",0);
+                        key.SetValue("TrayWindowMinutes",10080);
+                        key.SetValue("LastUpdateCheck",123L);
+                        key.SetValue("LatestVersion","1.7.1");
+                        key.SetValue("Other","keep");
+                    }
+                    Setup.ApplyChange(Dir,FileName,false,true,delegate {
+                        return Setup.InstallPackage(Product,args[1],bare,"1.7.0");
+                    });
+                    string command=CheckUninstallLink();
+                    Check(Find()!=0 && !File.Exists(NewLink),"1.7.0 upgrade restarts tray without creating desktop shortcut");
+                    using(var key=Registry.CurrentUser.OpenSubKey(Settings))
+                        Check(Object.Equals(key.GetValue("RefreshMinutes"),15) && Object.Equals(key.GetValue("UpdateCheckDays"),0),
+                              "1.7.0 upgrade retains user preferences");
+                    Setup.SyncStartup(Settings,"ChatGPTQuotaTrayPackageTest",FileName,true);
+                    File.WriteAllText(sentinel,"unrelated");
+                    int original=Find();
+                    TestDialog(command,"cancel");
+                    Check(original!=0 && original==Find() && File.Exists(UninstallLink),"cancel keeps the same tray running");
+                    TestDialog(command,"fail");
+                    Check(Find()!=0 && Find()!=original && File.Exists(UninstallLink) && MsiQueryProductState(Product)==5,
+                          "failed uninstall restores running tray and installed app");
+                    using(var key=Registry.CurrentUser.OpenSubKey(Settings))
+                        Check(Object.Equals(key.GetValue("RefreshMinutes"),15) && key.GetValue("ChatGPTQuotaTrayPackageTest")!=null,
+                              "cancel and failed uninstall leave preferences and autostart intact");
+                    TestDialog(command,"remove");
+                    installed=false;
+                    Check(Find()==0 && !File.Exists(FileName) && !File.Exists(UninstallLink),"built-in uninstall exits and removes widget and link");
+                    using(var key=Registry.CurrentUser.OpenSubKey(Settings)) {
+                        Check(key!=null && key.ValueCount==1 && (string)key.GetValue("Other")=="keep",
+                              "built-in uninstall removes preferences and later-enabled startup only");
+                    }
+                    Check(File.ReadAllText(sentinel)=="unrelated","built-in uninstall keeps unrelated files");
+                    File.Delete(sentinel);
+                    Directory.Delete(Dir,false);
+                    Check(Msi("/i \""+args[1]+"\" "+withLink)==0,"fresh installation with shortcuts and startup");
+                    installed=true;
+                    CheckShortcut(true);
+                    using(var key=Registry.CurrentUser.CreateSubKey(Settings)) {
+                        key.SetValue("RefreshMinutes",10);
+                        key.SetValue("UpdateCheckDays",0);
+                        key.SetValue("TrayWindowMinutes",10080);
+                    }
+                    TestDialog(CheckUninstallLink(),"keep");
+                    installed=false;
+                    Check(!Directory.Exists(Dir),"preserving preferences leaves no program, desktop link or folder");
+                    using(var key=Registry.CurrentUser.OpenSubKey(Settings))
+                        Check(key!=null && Object.Equals(key.GetValue("RefreshMinutes"),10) &&
+                            Object.Equals(key.GetValue("UpdateCheckDays"),0) && Object.Equals(key.GetValue("TrayWindowMinutes"),10080) &&
+                            key.GetValue("ChatGPTQuotaTrayPackageTest")==null && key.GetValue("DesktopShortcut")==null,
+                            "keep retains refresh, check frequency and quota period only");
+                    Check(Msi("/i \""+args[1]+"\" "+withLink)==0,"reinstall with saved preferences");
+                    installed=true;
+                    using(var key=Registry.CurrentUser.OpenSubKey(Settings,true)) {
+                        Check(Object.Equals(key.GetValue("RefreshMinutes"),10) && Object.Equals(key.GetValue("TrayWindowMinutes"),10080),
+                            "reinstall reuses retained settings");
+                        key.DeleteValue("Other",false);
+                    }
+                    File.WriteAllText(UninstallLink,"other");
+                    var replacedUninstall=new Setup.DesktopLinks(Dir,FileName);
+                    bool blocked=false;
+                    try { replacedUninstall.Options(false,true); } catch(IOException) { blocked=true; }
+                    Check(blocked && replacedUninstall.Options(true,false)==Setup.KeepLink,
+                        "an unrelated Uninstall.lnk blocks overwrite but allows uninstall");
+                    TestDialog("--uninstall","remove");
+                    installed=false;
+                    Check(File.ReadAllText(UninstallLink)=="other" && !File.Exists(NewLink),
+                          "preserve replaced Uninstall.lnk but remove our desktop link");
+                    File.Delete(UninstallLink);
+                    Directory.Delete(Dir,false);
+                    Check(Registry.CurrentUser.OpenSubKey(Settings)==null,"empty preferences key removed");
                     CheckSettings(OldSettings,Settings);
                 } finally {
                     if (installed) Setup.ApplyChange(Dir,Find(previous)!=0 ? previous : FileName,true,false,delegate {return Msi("/x "+Product);});

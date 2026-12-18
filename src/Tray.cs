@@ -5,7 +5,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.1.0")]
 [assembly: System.Reflection.AssemblyTitle("ChatGPT Quota")]
 [assembly: System.Reflection.AssemblyProduct("ChatGPT Quota")]
 
@@ -14,18 +14,20 @@ namespace ChatGPTQuota
     static class Program
     {
         [STAThread]
-        static void Main()
+        static int Main(string[] args)
         {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            if(args.Length==1 && args[0]=="--uninstall") return ChatGPTQuotaSetup.Setup.Uninstall();
             bool owner;
             using (var mutex = new Mutex(true, @"Local\ChatGPTQuotaTray.v1", out owner)) {
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
                 if (!owner) {
                     MessageBox.Show("小组件已在运行，请在右下角查看。", "ChatGPT 额度");
-                    return;
+                    return 0;
                 }
                 using (var app = new Tray()) Application.Run(app);
                 mutex.ReleaseMutex();
+                return 0;
             }
         }
     }

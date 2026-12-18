@@ -40,11 +40,11 @@ try {
     & .\build\SetupArt.exe
     if ($LASTEXITCODE) {throw 'Icon generation failed'}
     $output = 'build\ChatGPT-Quota.exe'
-    & $compiler /target:winexe /win32icon:build\widget.ico /resource:..\LICENSE,LICENSE "/out:$output" @common Tray.cs
+    & $compiler /target:winexe /win32icon:build\widget.ico /resource:..\LICENSE,LICENSE "/out:$output" @common /define:TRAY Tray.cs Maintenance.cs
     if ($LASTEXITCODE) { throw 'Compilation failed' }
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\package.ps1
     if ($LASTEXITCODE) {throw 'MSI build failed'}
-    $common=@('/nologo','/optimize+','/codepage:65001','/win32manifest:app.manifest','/win32icon:build\setup.ico','/resource:..\LICENSE,LICENSE','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','Setup.cs','SetupArt.cs')
+    $common=@('/nologo','/optimize+','/codepage:65001','/win32manifest:app.manifest','/win32icon:build\setup.ico','/resource:..\LICENSE,LICENSE','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','Setup.cs','Maintenance.cs','SetupArt.cs')
     & $compiler /target:exe /define:PREVIEW /out:build\SetupPreview.exe @common
     if ($LASTEXITCODE) {throw 'Preview build failed'}
     & .\build\SetupPreview.exe
