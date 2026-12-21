@@ -6,17 +6,17 @@
 
 [**下载 Windows 安装包**](https://github.com/PatrickStarVv/ChatGPT-Quota/releases/latest) · [更新日志](https://github.com/PatrickStarVv/ChatGPT-Quota/releases) · [反馈问题](https://github.com/PatrickStarVv/ChatGPT-Quota/issues)
 
-<p><img src="tray-guide.png" width="617" alt="找不到额度数字？点击任务栏右侧的 ∧，按住额度数字，拖到下方任务栏松开。"></p>
+<p align="center"><img src="tray-guide.png" width="617" alt="找不到额度数字？点击任务栏右侧的 ∧，按住额度数字，拖到下方任务栏松开。"></p>
 
 - **悬停**　查看剩余额度和重置时间
 - **单击**　查看详情、手动刷新
 - **右键**　切换额度周期、调整刷新间隔
 
-<table>
+<table align="center">
   <tr><th>Pro 200 · 周额度</th><th>Plus · 5小时（默认）</th></tr>
   <tr>
-    <td align="center" valign="top" width="308"><img src="preview.png" width="256" alt="Pro 200，周额度 91%"></td>
-    <td align="center" valign="top" width="308"><img src="preview-plus.png" width="256" alt="Plus 默认显示 5小时额度 69%，周额度剩余 18%"></td>
+    <td align="center" valign="top" width="332"><img src="preview.png" width="256" alt="Pro 200，周额度 91%"></td>
+    <td align="center" valign="top" width="332"><img src="preview-plus.png" width="256" alt="Plus 默认显示 5小时额度 69%，周额度剩余 18%"></td>
   </tr>
 </table>
 
