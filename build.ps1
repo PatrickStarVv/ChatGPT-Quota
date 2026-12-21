@@ -1,11 +1,14 @@
-param([switch]$Publish)
+param([switch]$Publish, [string]$Notes)
 $ErrorActionPreference = 'Stop'
+
+if ($Publish -and [string]::IsNullOrWhiteSpace($Notes)) { throw 'Supply release notes with -Publish -Notes "..."' }
+if (!$Publish -and $PSBoundParameters.ContainsKey('Notes')) { throw '-Notes requires -Publish.' }
 
 function Get-ReleaseCommit {
     $branch = git -C $PSScriptRoot branch --show-current
     if ($LASTEXITCODE -or $branch -cne 'main') { throw 'Publish from main only.' }
     $status = git -C $PSScriptRoot status --porcelain
-    if ($LASTEXITCODE -or $status) { throw 'Commit the intended source and RELEASE.md before publishing.' }
+    if ($LASTEXITCODE -or $status) { throw 'Commit the intended changes before publishing.' }
     $commit = git -C $PSScriptRoot rev-parse HEAD
     if ($LASTEXITCODE -or !$commit) { throw 'Missing source commit.' }
     return $commit
@@ -20,8 +23,6 @@ if ($Publish) {
     }
     $gh = (Get-Command gh.exe -ErrorAction SilentlyContinue).Source
     if (!$gh) { $gh = Join-Path $env:ProgramFiles 'GitHub CLI\gh.exe' }
-    $notes = Join-Path $PSScriptRoot 'RELEASE.md'
-    if (!(Get-Content -LiteralPath $notes -Raw -Encoding UTF8).Trim()) { throw 'Empty release notes.' }
     $latest = & $gh release view -R $repo --json tagName --jq .tagName
     if ($LASTEXITCODE -or $latest -notmatch '^v\d+\.\d+\.\d+$') { throw 'Check gh login and the current release.' }
 }
@@ -76,7 +77,9 @@ git -C $PSScriptRoot -c push.followTags=false push origin "$($commit):refs/heads
 if ($LASTEXITCODE) { throw 'Source push failed.' }
 $head = & $gh api "repos/$repo/commits/main" --jq .sha
 if ($LASTEXITCODE -or $head -ne $commit) { throw 'Remote main differs from the tested commit.' }
-& $gh release create $tag $installer -R $repo --target $commit --title "ChatGPT Quota $tag" --notes-file $notes --latest
+# Preserve Chinese text, quotes and Markdown when piping notes from Windows PowerShell.
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+$Notes.Trim() | & $gh release create $tag $installer -R $repo --target $commit --title "ChatGPT Quota $tag" --notes-file - --latest
 if ($LASTEXITCODE) { throw "Check GitHub for an incomplete $tag release." }
 $asset = & $gh api "repos/$repo/releases/latest" --jq '[.tag_name,.assets[0].name,.assets[0].digest] | @tsv'
 if ($LASTEXITCODE -or $asset -ne "$tag`t$([IO.Path]::GetFileName($installer))`tsha256:$digest") {

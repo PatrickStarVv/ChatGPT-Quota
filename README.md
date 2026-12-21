@@ -6,7 +6,7 @@
 
 [**下载 Windows 安装包**](https://github.com/PatrickStarVv/ChatGPT-Quota/releases/latest) · [更新日志](https://github.com/PatrickStarVv/ChatGPT-Quota/releases) · [反馈问题](https://github.com/PatrickStarVv/ChatGPT-Quota/issues)
 
-<p align="center"><img src="tray-guide.png" width="617" alt="找不到额度数字？点击任务栏右侧的 ∧，按住额度数字，拖到下方任务栏松开。"></p>
+<p align="center"><img src="assets/tray-guide.png" width="617" alt="找不到额度数字？点击任务栏右侧的 ∧，按住额度数字，拖到下方任务栏松开。"></p>
 
 - **悬停**　查看剩余额度和重置时间
 - **单击**　查看详情、手动刷新
@@ -15,8 +15,8 @@
 <table align="center">
   <tr><th>Pro 200 · 周额度</th><th>Plus · 5小时（默认）</th></tr>
   <tr>
-    <td align="center" valign="top" width="332"><img src="preview.png" width="256" alt="Pro 200，周额度 91%"></td>
-    <td align="center" valign="top" width="332"><img src="preview-plus.png" width="256" alt="Plus 默认显示 5小时额度 69%，周额度剩余 18%"></td>
+    <td align="center" valign="top" width="332"><img src="assets/preview-pro.png" width="256" alt="Pro 200，周额度 91%"></td>
+    <td align="center" valign="top" width="332"><img src="assets/preview-plus.png" width="256" alt="Plus 默认显示 5小时额度 69%，周额度剩余 18%"></td>
   </tr>
 </table>
 
@@ -43,7 +43,11 @@
 
 在 Windows 项目根目录运行 `.\build.ps1`，执行离线测试并生成安装包。
 
-发布前登录 GitHub CLI，在 `main` 提交源码和 [更新日志](RELEASE.md)，再运行 `.\build.ps1 -Publish`。脚本会测试、构建、推送并校验发布附件。
+正式发布前，登录 GitHub CLI，在 `main` 分支提交改动。发布时直接传入更新日志，脚本会测试、打包、推送并校验安装包。
+
+```powershell
+.\build.ps1 -Publish -Notes "本次更新内容"
+```
 
 </details>
 
