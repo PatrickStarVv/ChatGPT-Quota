@@ -6,6 +6,8 @@ using System.Web.Script.Serialization;
 
 namespace ChatGPTQuota
 {
+    internal enum UpdateCheck { None, Scheduled, Retry, Manual }
+
     internal static class Updates
     {
         // The repository ID survives a rename without following HTTP redirects.
@@ -22,6 +24,25 @@ namespace ChatGPTQuota
         internal static bool Due(long last, long now, int days=1)
         {
             return days>0 && (last<=0 || now<last || now-last>=days*86400L);
+        }
+
+        internal static UpdateCheck Automatic(long last,long retryAt,long now,int days)
+        {
+            if (days==0) return UpdateCheck.None;
+            if (Due(last,now,days)) return UpdateCheck.Scheduled;
+            return retryAt>0 && now>=retryAt ? UpdateCheck.Retry : UpdateCheck.None;
+        }
+
+        internal static long NextRetry(UpdateCheck check,bool success,int days,long now,long pending)
+        {
+            if (success || days==0) return 0;
+            if (check==UpdateCheck.Scheduled) return now+30*60;
+            return check==UpdateCheck.Manual ? pending : 0;
+        }
+
+        internal static bool ShouldNotify(string available,string ignored,int days)
+        {
+            return days>0 && available!=null && available!=ignored;
         }
 
         internal static Version ParseTag(string tag)

@@ -288,10 +288,95 @@ namespace ChatGPTQuota
             }
             Expect(!Updates.Due(0,42,0) && !Updates.Due(last,last-1,0) && !Updates.Due(last,last+30*86400L,0),
                    "skip all automatic checks when disabled");
+            Expect(!Updates.ShouldNotify(null,null,1) && !Updates.ShouldNotify("1.7.3",null,0) &&
+                   !Updates.ShouldNotify("1.7.3","1.7.3",7),"no dot when current, disabled or ignored");
+            Expect(Updates.ShouldNotify("1.7.3",null,1) && Updates.ShouldNotify("1.7.4","1.7.3",7),
+                   "an ignored release does not suppress the next one");
+            long retry=Updates.NextRetry(UpdateCheck.Scheduled,false,1,last+5,0);
+            Expect(retry==last+1805 && Updates.Automatic(last,retry,retry-1,1)==UpdateCheck.None &&
+                   Updates.Automatic(last,retry,retry,1)==UpdateCheck.Retry,"one retry 30 minutes after failure");
+            foreach(int days in new[]{1,7}) {
+                long next=last+86400L*days;
+                long pending=Updates.NextRetry(UpdateCheck.Retry,false,days,retry+2,0);
+                Expect(pending==0 && Updates.Automatic(last,pending,next-1,days)==UpdateCheck.None &&
+                       Updates.Automatic(last,retry,next,days)==UpdateCheck.Scheduled,
+                       "failed retry preserves original cycle, days="+days);
+            }
+            Expect(Updates.Automatic(last,retry,retry,0)==UpdateCheck.None &&
+                   Updates.NextRetry(UpdateCheck.Scheduled,false,0,last,0)==0,"never disables pending retry");
+            Expect(Updates.NextRetry(UpdateCheck.Manual,true,1,last,retry)==0 &&
+                   Updates.NextRetry(UpdateCheck.Manual,false,1,last,retry)==retry &&
+                   Updates.NextRetry(UpdateCheck.Manual,false,1,last,0)==0,"manual check cannot add a retry");
+        }
+
+        static void CheckStaleQuota()
+        {
+            var old=new Snapshot { Windows=new[]{
+                new QuotaWindow { usedPercent=27, windowDurationMins=300 },
+                new QuotaWindow { usedPercent=8, windowDurationMins=10080 }
+            }};
+            var period=TimeSpan.FromMinutes(5);
+            var now=old.Time+period;
+            var network=Query.RpcFailure(new JavaScriptSerializer().DeserializeObject(@"{""message"":""error sending request for url""}"));
+            var cached=Snapshot.AfterQuery(old,network,now,period);
+            Expect(!old.Stale && cached.Stale && cached.Time==old.Time && cached.StaleUntil==now+period &&
+                   cached.TrayRemaining(300)==73 && cached.TrayRemaining(10080)==92,"retain both windows and original time once");
+            Expect(cached.Tip(now).Contains("刷新失败") && cached.Tip(now).Length<=Snapshot.TipLimit &&
+                   cached.NextTick(now,TimeSpan.FromMinutes(30))==period,"stale tip and expiry survive interval change");
+            Expect(Snapshot.AfterQuery(null,network,now,period)==network &&
+                   Snapshot.AfterQuery(cached,network,now,period)==network &&
+                   Snapshot.AfterQuery(old,network,now+period,period)==network,"no initial, repeated or over-age fallback");
+            var auth=Query.RpcFailure(new JavaScriptSerializer().DeserializeObject(@"{""message"":""account authentication required""}"));
+            var loginTimeout=Query.RpcFailure(new JavaScriptSerializer().DeserializeObject(@"{""message"":""authentication timed out""}"));
+            Expect(!loginTimeout.TemporaryFailure && !Query.RpcFailure(null).TemporaryFailure,
+                   "ambiguous errors and login timeouts do not reuse quota");
+            Expect(Snapshot.AfterQuery(old,auth,now,period)==auth &&
+                   Snapshot.AfterQuery(cached,old,now,period)==old,"no old numbers after login error, success clears stale state");
+            old.Windows[0].resetsAt=now.AddSeconds(-1).ToUnixTimeSeconds();
+            Expect(Snapshot.AfterQuery(old,network,now,period)==network,"reset during query prevents fallback");
+            old.Windows[0].resetsAt=old.Time.AddSeconds(-1).ToUnixTimeSeconds();
+            Expect(Snapshot.AfterQuery(old,network,now,period)==network,"already expired response never reused");
+            foreach(bool light in new[]{false,true})
+            using(var icon=Art.Tile(73,20,light,true,true)) {
+                bool gray=false;
+                for(int y=4;y<20;y++) for(int x=0;x<20;x++)
+                    if(icon.GetPixel(x,y).ToArgb()==Art.Level(-1,light).ToArgb()) gray=true;
+                Expect(gray && icon.GetPixel(18,1).R>icon.GetPixel(18,1).G,"stale digits keep red update dot, light="+light);
+            }
+        }
+
+        static void CheckDot(int n,int size,bool light)
+        {
+            using(var plain=Art.Tile(n,size,light))
+            using(var marked=Art.Tile(n,size,light,true)) {
+                int diameter=(int)Math.Round(size*.15,MidpointRounding.AwayFromZero);
+                int ink=0, normalTop=size, markedTop=size;
+                for(int y=0;y<size;y++) for(int x=0;x<size;x++) {
+                    if(plain.GetPixel(x,y).A!=0) normalTop=Math.Min(normalTop,y);
+                    var pixel=marked.GetPixel(x,y);
+                    if(pixel.A==0) continue;
+                    if(y<diameter) {
+                        if(x<size-diameter || pixel.R<=pixel.G || pixel.R<=pixel.B)
+                            throw new Exception("Dot outside top-right corner");
+                        ink+=pixel.A;
+                    } else markedTop=Math.Min(markedTop,y);
+                }
+                if(ink<diameter*diameter*100 || markedTop<=diameter || markedTop>=size)
+                    throw new Exception("Missing or overlapping update dot: "+n+" at "+size);
+                int offset=markedTop-normalTop;
+                for(int y=normalTop;y<size;y++) for(int x=0;x<size;x++) {
+                    int actual=y+offset<size ? marked.GetPixel(x,y+offset).ToArgb() : 0;
+                    if(plain.GetPixel(x,y).ToArgb()!=actual) throw new Exception("Dot changed digit pixels");
+                }
+            }
         }
 
         static void CheckTray(string dir)
         {
+            Expect(Art.Level(35,true)==Color.FromArgb(179,119,0) && Art.Level(35,false)==Color.FromArgb(255,202,100) &&
+                   Art.Level(19,true)==Color.FromArgb(176,29,32) && Art.Level(50,true)==Color.FromArgb(23,101,78) &&
+                   Art.Level(19,false)==Color.FromArgb(255,133,127) && Art.Level(50,false)==Color.FromArgb(122,214,178),
+                   "only light-theme amber changed");
             foreach(bool light in new[]{false,true}) {
                 var low=Art.Level(0,light);
                 var mid=Art.Level(20,light);
@@ -338,6 +423,7 @@ namespace ChatGPTQuota
             foreach (int size in sizes)
             foreach (bool light in new[]{false,true}) {
                 for (int n=-1;n<=100;n++) {
+                    CheckDot(n,size,light);
                     using (var icon=Art.TrayIcon(n,light,size))
                     using (var bmp=new Bitmap(size,size))
                     using (var g=Graphics.FromImage(bmp)) {
@@ -362,6 +448,14 @@ namespace ChatGPTQuota
                             if (strokes<size/2) throw new Exception("Missing digit");
                         }
                     }
+                }
+                using(var icon=Art.TrayIcon(100,light,size,true))
+                using(var bmp=new Bitmap(size,size))
+                using(var g=Graphics.FromImage(bmp)) {
+                    g.Clear(Color.Black);
+                    g.DrawIconUnstretched(icon,new Rectangle(0,0,size,size));
+                    var dot=bmp.GetPixel(size-2,1);
+                    Expect(dot.R>dot.G && dot.R>dot.B,"red dot in ICO and unchanged digits 0-100 at "+size+" px, light="+light);
                 }
                 Console.WriteLine("OK  transparent tray icons 0-100 and edge alpha at "+size+" px, light="+light);
             }
@@ -412,6 +506,7 @@ namespace ChatGPTQuota
             CheckTrayMenu();
             CheckCancellation();
             CheckUpdates();
+            CheckStaleQuota();
             var plans=new[]{"free","go","plus","prolite","pro","promax","business","enterprise"};
             var labels=new[]{"Free","Go","Plus","Pro 100","Pro 200","Pro 500","Business","Enterprise"};
             for(int i=0;i<plans.Length;i++)
@@ -496,8 +591,9 @@ namespace ChatGPTQuota
                     Expect(panel.Minutes==30,"ignore invalid interval at "+dpi);
                     panel.ClickAt(new Point((int)(250*dpi),footer));
                     Expect(clicked==1,"all intervals and manual refresh at "+dpi);
-                    int updates=0;
+                    int updates=0,ignores=0;
                     panel.UpdateClicked+=delegate { updates++; };
+                    panel.IgnoreClicked+=delegate { ignores++; };
                     foreach (var snap in new[]{single,pair,new Snapshot{Error="offline"}}) {
                         panel.Configure(snap,false,true,dpi);
                         int height=panel.Height;
@@ -505,17 +601,20 @@ namespace ChatGPTQuota
                         panel.Configure(snap,false,snap!=pair,dpi);
                         int before=updates;
                         var link=new Point((int)(250*dpi),panel.Height-(int)(80*dpi));
-                        panel.ClickAt(new Point((int)(170*dpi),link.Y));
-                        if(updates!=before) throw new Exception("version text is not a link");
+                        panel.ClickAt(new Point((int)(60*dpi),link.Y));
+                        panel.ClickAt(new Point((int)(204*dpi),link.Y));
+                        if(updates!=before || ignores!=before) throw new Exception("version text or gap activated a link");
+                        panel.ClickAt(new Point((int)(157*dpi),link.Y));
+                        if(ignores!=before+1 || updates!=before) throw new Exception("ignore and download targets overlap");
                         panel.ClickAt(link);
                         panel.ClickAt(new Point((int)(146*dpi),panel.Height-(int)(26*dpi)));
                         if (updates!=before+1 || panel.Height!=height+40*dpi) throw new Exception("update link or menu dismissal");
                         panel.UpdateVersion=null;
                         panel.Configure(snap,false,true,dpi);
-                        panel.ClickAt(new Point((int)(60*dpi),link.Y));
-                        if (panel.Height!=height || updates!=before+1 || clicked!=1) throw new Exception("hidden update link");
+                        panel.ClickAt(new Point((int)(157*dpi),link.Y));
+                        if (panel.Height!=height || updates!=before+1 || ignores!=before+1 || clicked!=1) throw new Exception("hidden update link");
                     }
-                    Expect(updates==3,"update banner on weekly, dual and error panels at "+dpi);
+                    Expect(updates==3 && ignores==3,"ignore and download on weekly, dual and error panels at "+dpi);
                     foreach(var result in new[]{UpdateStep.Current,UpdateStep.CheckFailed}) {
                         panel.UpdateVersion=result==UpdateStep.Current ? null : "1.10.0";
                         panel.SetUpdateStep(result);
@@ -525,12 +624,13 @@ namespace ChatGPTQuota
                         panel.ClickAt(new Point((int)(250*dpi),y));
                         Expect(panel.ShowingCheckResult && panel.Height==initialBounds.Height+40*dpi &&
                                panel.AccessibleDescription.StartsWith(result==UpdateStep.Current ? "已是最新版本" : "检查更新失败") &&
-                               updates==3,"read-only check result "+result+" at "+dpi);
+                               updates==3 && ignores==3,"read-only check result "+result+" at "+dpi);
                     }
                     panel.SetUpdateStep(UpdateStep.Available);
                     panel.UpdateVersion="1.10.0";
                     panel.Configure(single,false,true,dpi);
-                    Expect(panel.AccessibleDescription.Contains("前往下载"),"release link label at "+dpi);
+                    Expect(panel.AccessibleDescription.Contains("前往下载") && panel.AccessibleDescription.Contains("忽略此版本"),
+                           "release action labels at "+dpi);
                     if (dpi==1.25f) {
                         using(var preview=new Bitmap(panel.Width,panel.Height)) {
                             panel.DrawToBitmap(preview,panel.ClientRectangle);

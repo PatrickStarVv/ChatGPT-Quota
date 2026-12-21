@@ -146,7 +146,7 @@ namespace ChatGPTQuota
         {
             if (n < 0) return light ? Color.FromArgb(83,91,104) : Color.FromArgb(181,191,205);
             if (n < 20) return light ? Color.FromArgb(176,29,32) : Color.FromArgb(255,133,127);
-            if (n < 50) return light ? Color.FromArgb(140,78,0) : Color.FromArgb(255,202,100);
+            if (n < 50) return light ? Color.FromArgb(179,119,0) : Color.FromArgb(255,202,100);
             return light ? Color.FromArgb(23,101,78) : Color.FromArgb(122,214,178);
         }
 
@@ -175,10 +175,10 @@ namespace ChatGPTQuota
 
         // Rasterize with the font's native hinting. Move the result only by whole
         // pixels; a fractional offset or resampling makes tiny strokes fuzzy.
-        public static Bitmap Tile(int n, int size, bool light=false)
+        public static Bitmap Tile(int n, int size, bool light=false, bool updateDot=false, bool stale=false)
         {
             var result=new Bitmap(size,size,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            Color color=Level(n,light);
+            Color color=Level(stale ? -1 : n,light);
             string label=n<0 ? "–" : n.ToString(System.Globalization.CultureInfo.InvariantCulture);
             int em=n==100 ? size : (int)Math.Round(size*.90,MidpointRounding.AwayFromZero);
             using (var mask=new Bitmap(size*2,size*2))
@@ -215,6 +215,20 @@ namespace ChatGPTQuota
                     em--;
                 } while ((right-left+1>size || bottom-top+1>size) && em>=6);
                 int dx=(size-(right-left+1))/2, dy=(size-(bottom-top+1)+1)/2;
+                if (updateDot) {
+                    // Leave one clear row above the digits, preserving the font and its pixel grid.
+                    int diameter=(int)Math.Round(size*.15,MidpointRounding.AwayFromZero);
+                    diameter=Math.Min(diameter,size-(bottom-top+1)-1);
+                    if (diameter>0) {
+                        dy=Math.Max(dy,diameter+1);
+                        using(var g=Graphics.FromImage(result))
+                        using(var brush=new SolidBrush(light ? Color.FromArgb(229,22,54) : Color.FromArgb(255,83,97))) {
+                            g.SmoothingMode=SmoothingMode.AntiAlias;
+                            g.PixelOffsetMode=PixelOffsetMode.Half;
+                            g.FillEllipse(brush,size-diameter,0,diameter,diameter);
+                        }
+                    }
+                }
                 for (int y=top;y<=bottom;y++)
                     for (int x=left;x<=right;x++) {
                         int alpha=mask.GetPixel(x,y).R;
@@ -226,10 +240,10 @@ namespace ChatGPTQuota
             return result;
         }
 
-        public static Icon TrayIcon(int n, bool light, int size)
+        public static Icon TrayIcon(int n, bool light, int size, bool updateDot=false, bool stale=false)
         {
             // Store straight alpha in an ICO. Bitmap.GetHicon can darken translucent edges.
-            using (var bmp = Tile(n,size,light))
+            using (var bmp = Tile(n,size,light,updateDot,stale))
             using (var stream = new MemoryStream())
             using (var ico = new BinaryWriter(stream)) {
                 int maskBytes = ((size+31)/32)*4*size;
@@ -377,12 +391,12 @@ namespace ChatGPTQuota
         const int Wide = 316;
         const int Row = 102;
         const int UpdateHeight = 40;
-        const int ActionLeft = 209, ActionRight = 296;
+        const int IgnoreLeft = 114, IgnoreRight = 200, ActionLeft = 209, ActionRight = 296;
         int FooterTop { get { return UpdateTop + (HasBanner ? UpdateHeight : 0); } }
         int Tall { get { return FooterTop + 52; } }
         float scale;
         bool dark;
-        enum Target { None, Refresh, Update }
+        enum Target { None, Refresh, Ignore, Update }
         Target hover;
         public static readonly int[] Choices = { 1, 2, 5, 10, 15, 30 };
         public int Minutes { get; private set; }
@@ -394,21 +408,22 @@ namespace ChatGPTQuota
             get {
                 if(step==UpdateStep.Current) return "已是最新版本 v"+Updates.Current.ToString(3);
                 if(step==UpdateStep.CheckFailed) return "检查更新失败，请稍后重试";
-                return "新版本 v"+UpdateVersion;
+                return "新版 v"+UpdateVersion;
             }
         }
         internal void SetUpdateStep(UpdateStep value)
         {
-            if (hover==Target.Update) SetHover(Target.None);
+            if (hover==Target.Update || hover==Target.Ignore) SetHover(Target.None);
             step=value;
             DescribeUpdate();
             Invalidate();
         }
         void DescribeUpdate()
         {
-            AccessibleDescription=HasBanner ? UpdateText+(UpdateEnabled ? "，按 U 前往下载" : "") : null;
+            AccessibleDescription=HasBanner ? UpdateText+(UpdateEnabled ? "，按 I 忽略此版本，按 U 前往下载" : "") : null;
         }
         internal event Action UpdateClicked;
+        internal event Action IgnoreClicked;
         bool HasBanner { get { return ShowingCheckResult || !String.IsNullOrEmpty(UpdateVersion); } }
         int UpdateTop { get { return 56 + (data==null ? 1 : Math.Max(1,data.Windows.Length))*Row; } }
         Snapshot data;
@@ -432,6 +447,10 @@ namespace ChatGPTQuota
             KeyDown += delegate(object s, KeyEventArgs e) {
                 if (e.KeyCode == Keys.Escape) Hide();
                 if (!busy && (e.KeyCode == Keys.F5 || e.KeyCode == Keys.Enter)) refresh();
+                if (e.KeyData == Keys.I && UpdateEnabled && IgnoreClicked!=null) {
+                    e.SuppressKeyPress=true;
+                    IgnoreClicked();
+                }
                 if (e.KeyCode == Keys.U && UpdateEnabled && UpdateClicked!=null) {
                     e.SuppressKeyPress=true;
                     UpdateClicked();
@@ -462,8 +481,10 @@ namespace ChatGPTQuota
         }
         Target ButtonAt(Point p)
         {
-            if (UpdateEnabled && p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale &&
-                p.X>=ActionLeft*scale && p.X<ActionRight*scale) return Target.Update;
+            if (UpdateEnabled && p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale) {
+                if (p.X>=IgnoreLeft*scale && p.X<IgnoreRight*scale) return Target.Ignore;
+                if (p.X>=ActionLeft*scale && p.X<ActionRight*scale) return Target.Update;
+            }
             if (!busy && p.X>=205*scale && p.X<297*scale &&
                 p.Y>=(FooterTop+10)*scale && p.Y<(FooterTop+42)*scale) return Target.Refresh;
             return Target.None;
@@ -472,6 +493,7 @@ namespace ChatGPTQuota
         {
             var button=ButtonAt(p);
             if (button==Target.Refresh) refresh();
+            if (button==Target.Ignore && IgnoreClicked!=null) IgnoreClicked();
             if (button==Target.Update && UpdateClicked!=null) UpdateClicked();
         }
         void SetHover(Target value)
@@ -546,7 +568,7 @@ namespace ChatGPTQuota
                 var now=DateTimeOffset.Now;
                 foreach (var w in data.Windows) {
                     int n=w.Remaining;
-                    Color bar=Art.Level(n,!dark);
+                    Color bar=Art.Level(data.Stale ? -1 : n,!dark);
                     string label=w.Label;
                     // Leading digits have a wider left bearing than Chinese glyphs.
                     float labelX=Char.IsDigit(label[0]) ? 17 : (float)Math.Ceiling(18*scale)/scale;
@@ -571,8 +593,10 @@ namespace ChatGPTQuota
                 bool error=step==UpdateStep.CheckFailed;
                 Color link=error ? Art.Level(0,!dark) : dark ? accent : Color.FromArgb(0,105,78);
                 Art.Box(g,Color.FromArgb(23,link),20,y,276,30,8);
-                Write(g,UpdateText,link,12,29,y,ShowingCheckResult ? 258 : 177,30,true);
+                Write(g,UpdateText,link,12,27,y,ShowingCheckResult ? 260 : IgnoreLeft-27,30,true);
                 if (UpdateEnabled) {
+                    if (hover==Target.Ignore) Art.Box(g,Color.FromArgb(23,sub),IgnoreLeft,y,IgnoreRight-IgnoreLeft,30,8);
+                    Write(g,"忽略此版本",sub,12,IgnoreLeft,y,IgnoreRight-IgnoreLeft,30,false,StringAlignment.Center);
                     if (hover==Target.Update) Art.Box(g,Color.FromArgb(23,link),ActionLeft,y,ActionRight-ActionLeft,30,8);
                     Write(g,"前往下载",link,12,ActionLeft,y,ActionRight-ActionLeft-18,30,true,StringAlignment.Center);
                     using (var pen=new Pen(link,1.5f)) {
@@ -586,9 +610,14 @@ namespace ChatGPTQuota
                 g.DrawLine(pen,20,top,296,top);
                 g.DrawRectangle(pen,0,0,Wide-1,Tall-1);
             }
-            string status=busy ? "刷新中…" : data==null || data.Error!=null ? "稍后重试" : "刷新于 "+data.Time.ToString("HH:mm");
             Color muted=dark ? Color.FromArgb(181,192,204) : sub;
-            Write(g,status,muted,12.5f,18,top,94,52);
+            if (!busy && data!=null && data.Stale) {
+                Write(g,"刷新失败",muted,12.5f,18,top+6,94,20);
+                Write(g,"上次 "+data.Time.ToString("HH:mm"),muted,12,18,top+25,94,20);
+            } else {
+                string status=busy ? "刷新中…" : data==null || data.Error!=null ? "稍后重试" : "刷新于 "+data.Time.ToString("HH:mm");
+                Write(g,status,muted,12.5f,18,top,94,52);
+            }
             using(var pen=new Pen(dark ? Color.FromArgb(73,83,97) : line,1))
                 g.DrawLine(pen,112,top+19,112,top+33);
             using(var pen=new Pen(muted,1.2f)) {

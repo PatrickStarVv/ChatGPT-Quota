@@ -166,7 +166,25 @@ namespace ChatGPTQuota
         public string Plan = "";
         public QuotaWindow[] Windows = new QuotaWindow[0];
         public string Error;
+        internal bool TemporaryFailure;
+        internal DateTimeOffset? StaleUntil { get; private set; }
+        internal bool Stale { get { return StaleUntil.HasValue; } }
         public int Remaining { get { return Windows.Min(w => w.Remaining); } }
+
+        // Keep the last success in memory for one failed refresh only.
+        internal static Snapshot AfterQuery(Snapshot previous, Snapshot result, DateTimeOffset now, TimeSpan period)
+        {
+            if (!result.TemporaryFailure || previous==null || previous.Error!=null || previous.Stale ||
+                previous.Windows.Length==0 || now<previous.Time || now-previous.Time>=period+period)
+                return result;
+            // Expired() intentionally ignores resets already past when the server replied.
+            // Cached numbers must never cross such a boundary.
+            foreach (var window in previous.Windows)
+                if (window.Reset<=now) return result;
+            var cached=(Snapshot)previous.MemberwiseClone();
+            cached.StaleUntil=now+period;
+            return cached;
+        }
 
         // The server can return the two windows in either order, independently of the plan name.
         internal bool HasTrayChoice
@@ -240,6 +258,7 @@ namespace ChatGPTQuota
         public TimeSpan NextTick(DateTimeOffset now,TimeSpan untilQuery)
         {
             var delay=untilQuery;
+            if (Stale && StaleUntil.Value>now && StaleUntil.Value-now<delay) delay=StaleUntil.Value-now;
             foreach (var window in Windows) {
                 var reset=window.Reset;
                 if (!reset.HasValue || reset.Value<=now) continue;
@@ -266,9 +285,10 @@ namespace ChatGPTQuota
                 rows[i]=w.Label+" "+w.Remaining+"%   "+w.ResetTip(now);
             }
             if(rows.Length==2) TipSpacing.Fit(rows);
-            string tip=TipHeader+String.Join("\n",rows);
+            string header=Stale ? "ChatGPT Quota · 刷新失败，上次 "+Time.ToString("HH:mm")+"\n\n" : TipHeader;
+            string tip=header+String.Join("\n",rows);
             if(tip.Length<=TipLimit) return tip;
-            return TipHeader+String.Join("\n",Windows.Select(w=>w.Label+" "+w.Remaining+"%"));
+            return header+String.Join("\n",Windows.Select(w=>w.Label+" "+w.Remaining+"%"));
         }
     }
 
@@ -284,22 +304,38 @@ namespace ChatGPTQuota
                 .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
         }
 
+        internal static Snapshot RpcFailure(object error)
+        {
+            var fields=error as Dictionary<string,object>;
+            object value;
+            string message=fields!=null && fields.TryGetValue("message",out value) ? value as string : null;
+            // Prefer an explicit sign-in failure over any incidental transport error.
+            message=(message??"").ToLowerInvariant();
+            if (!message.Contains("auth") && !message.Contains("login") && !message.Contains("token") &&
+                !message.Contains("401") && !message.Contains("403") &&
+                (message.Contains("error sending request") || message.Contains("timed out") ||
+                 message.Contains("timeout") || message.Contains("connection reset") ||
+                 message.Contains("network is unreachable") || message.Contains("dns error")))
+                return new Snapshot { Error="网络异常，请稍后刷新", TemporaryFailure=true };
+            return new Snapshot { Error="请检查 ChatGPT 登录状态和网络" };
+        }
+
         static Snapshot Exchange(Process p, CancellationToken stop)
         {
             stop.ThrowIfCancellationRequested();
             var json = new JavaScriptSerializer();
             p.StandardInput.AutoFlush = true;
-                p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""chatgpt_quota_tray"",""title"":""ChatGPT Quota"",""version"":""1.7.1""}}}");
+                p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""chatgpt_quota_tray"",""title"":""ChatGPT Quota"",""version"":""1.7.2""}}}");
             var clock = Stopwatch.StartNew();
             for (;;) {
                 int timeout = 25000 - (int)clock.ElapsedMilliseconds;
                 var line = p.StandardOutput.ReadLineAsync();
-                if (timeout <= 0 || !line.Wait(timeout,stop)) return new Snapshot { Error = "查询超时，请检查网络" };
+                if (timeout <= 0 || !line.Wait(timeout,stop)) return new Snapshot { Error = "查询超时，请检查网络", TemporaryFailure=true };
                 stop.ThrowIfCancellationRequested();
-                if (line.Result == null) return new Snapshot { Error = "ChatGPT 连接已断开" };
+                if (line.Result == null) return new Snapshot { Error = "ChatGPT 连接已断开", TemporaryFailure=true };
                 var message = json.Deserialize<Dictionary<string, object>>(line.Result);
                 if (message == null || !message.ContainsKey("id") || message.ContainsKey("method")) continue;
-                if (message.ContainsKey("error")) return new Snapshot { Error = "请检查 ChatGPT 登录状态和网络" };
+                if (message.ContainsKey("error")) return RpcFailure(message["error"]);
                 if (Object.Equals(message["id"], 1)) {
                     p.StandardInput.WriteLine(@"{""method"":""initialized""}");
                     p.StandardInput.WriteLine(@"{""method"":""account/rateLimits/read"",""id"":2}");

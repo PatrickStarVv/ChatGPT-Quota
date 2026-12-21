@@ -93,13 +93,22 @@ try {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPackage -TestPackage -TestPreviousLayout
     if ($LASTEXITCODE) { throw 'Previous MSI failed' }
     Copy-Item -LiteralPath $msi -Destination $previousMsi -Force
+    # v1.7.1 introduced the Uninstall link and the per-user Apps entry.
+    $priorDir=Join-Path $fixture 'prior'
+    [void][IO.Directory]::CreateDirectory($priorDir)
+    $priorMsi=Join-Path $priorDir 'TestOnly.msi'
+    $priorPkg=$pkg -replace "'ProductVersion' '[0-9.]+'","'ProductVersion' '1.7.1'"
+    Set-Content -LiteralPath $testPackage -Encoding UTF8 -Value $priorPkg
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPackage -TestPackage
+    if ($LASTEXITCODE) { throw 'v1.7.1 MSI failed' }
+    Copy-Item -LiteralPath $msi -Destination $priorMsi -Force
     Set-Content -LiteralPath $testPackage -Encoding UTF8 -Value $pkg
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPackage -TestPackage
     if ($LASTEXITCODE) { throw 'New MSI failed' }
     $check=Join-Path $fixture 'UpdateTests.exe'
     & $compiler /target:exe "/out:$check" /main:ChatGPTQuotaSetup.UpdateTests @compilerArgs Setup.cs Maintenance.cs SetupArt.cs ..\tests\UpdateTests.cs
     if ($LASTEXITCODE) { throw 'Test harness failed' }
-    & $check $oldMsi $msi $runId $previewMsi $previousMsi
+    & $check $oldMsi $msi $runId $previewMsi $previousMsi $priorMsi
     if ($LASTEXITCODE) { throw 'Update test failed' }
     if ((Test-Path -LiteralPath "HKCU:\$settings") -or (Test-Path -LiteralPath "HKCU:\$oldSettings")) { throw 'Test registry cleanup failed' }
 } finally { Pop-Location }

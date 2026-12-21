@@ -12,7 +12,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("ChatGPT Quota 安装程序")]
 [assembly: AssemblyProduct("ChatGPT Quota")]
-[assembly: AssemblyVersion("1.7.1.0")]
+[assembly: AssemblyVersion("1.7.2.0")]
 
 namespace ChatGPTQuotaSetup
 {
@@ -288,6 +288,7 @@ namespace ChatGPTQuotaSetup
                 CopyPreference(source,target,"RefreshMinutes",new[]{1,2,5,10,15,30});
                 CopyPreference(source,target,"UpdateCheckDays",new[]{0,1,7});
                 target.DeleteValue("LastUpdateCheck",false);
+                target.DeleteValue("UpdateRetryAt",false);
                 target.DeleteValue("LatestVersion",false);
                 target.DeleteValue("LatestNotes",false);
             }
@@ -399,7 +400,7 @@ namespace ChatGPTQuotaSetup
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 #if PREVIEW
-                foreach(string state in new[]{null,"1.7.0",Release}) {
+                foreach(string state in new[]{null,"1.7.1",Release}) {
                     using (var f=new Setup(state,DefaultFolder(),Path.GetFullPath(@"build\preview-desktop"))) {
                         f.CreateControl();
                         foreach(Control child in f.Controls) {var handle=child.Handle;}

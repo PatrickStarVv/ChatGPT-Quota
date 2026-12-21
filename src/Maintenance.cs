@@ -17,7 +17,7 @@ namespace ChatGPTQuotaSetup
         const string Product = "{15657FE8-F8CB-4C4E-B55B-C8B6A622D1CF}";
         const string LegacyComponent = "{CE0DD975-BFCE-4889-BDC6-97E959EB290F}";
         const string AppComponent = "{401AFB17-18CD-4994-8F1F-FD7707907603}";
-        const string Release = "1.7.1";
+        const string Release = "1.7.2";
         const string DisplayName = "ChatGPT Quota";
         const string AppId = "ChatGPT-Quota";
         const string AppName = AppId+".exe";
@@ -402,7 +402,7 @@ namespace ChatGPTQuotaSetup
             // Only remove preferences owned by the widget, after Windows Installer commits.
             using(var settings=Registry.CurrentUser.OpenSubKey(subkey,true)) {
                 if(settings==null) return;
-                foreach(string value in new[]{"RefreshMinutes","TrayWindowMinutes","UpdateCheckDays","LastUpdateCheck","LatestVersion","LatestNotes"})
+                foreach(string value in new[]{"RefreshMinutes","TrayWindowMinutes","UpdateCheckDays","LastUpdateCheck","UpdateRetryAt","LatestVersion","IgnoredVersion","LatestNotes"})
                     settings.DeleteValue(value,false);
                 settings.DeleteValue("DesktopShortcut",false);
                 if(settings.ValueCount!=0 || settings.SubKeyCount!=0) return;

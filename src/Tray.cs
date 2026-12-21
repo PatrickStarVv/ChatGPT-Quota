@@ -5,7 +5,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.2.0")]
 [assembly: System.Reflection.AssemblyTitle("ChatGPT Quota")]
 [assembly: System.Reflection.AssemblyProduct("ChatGPT Quota")]
 
@@ -51,8 +51,10 @@ namespace ChatGPTQuota
         readonly ToolStripMenuItem checkNow;
         ToolStripMenuItem selectedFrequency;
         int updateDays=1;
-        long lastUpdateCheck;
-        string availableVersion;
+        long lastUpdateCheck, retryAt;
+        string availableVersion, ignoredVersion;
+        bool displayedDot, displayedStale;
+        bool ShowUpdateDot { get { return Updates.ShouldNotify(availableVersion,ignoredVersion,updateDays); } }
         bool checkingUpdates;
         Snapshot data;
         bool busy, closed;
@@ -72,14 +74,19 @@ namespace ChatGPTQuota
             try { interval=(int)Registry.GetValue(SettingsKey,"RefreshMinutes",5); } catch (Exception) {}
             card=new Card(Refresh,interval);
             card.UpdateClicked+=OpenReleasePage;
+            card.IgnoreClicked+=IgnoreUpdate;
             try {
                 trayMinutes=Snapshot.TrayPeriod(Registry.GetValue(SettingsKey,TrayWindowKey,null));
             } catch (Exception) {}
             try {
                 updateDays=Updates.NormalizeDays(Registry.GetValue(SettingsKey,"UpdateCheckDays",1));
                 lastUpdateCheck=Registry.GetValue(SettingsKey,"LastUpdateCheck",null) as long? ?? 0L;
+                retryAt=Registry.GetValue(SettingsKey,"UpdateRetryAt",null) as long? ?? 0L;
+                if (updateDays==0 || retryAt>DateTimeOffset.UtcNow.ToUnixTimeSeconds()+1800) retryAt=0;
                 var cached=Updates.ParseTag(Registry.GetValue(SettingsKey,"LatestVersion",null) as string);
                 if (cached!=null && cached>Updates.Current) availableVersion=cached.ToString();
+                var ignored=Updates.ParseTag(Registry.GetValue(SettingsKey,"IgnoredVersion",null) as string);
+                if (ignored!=null && ignored>Updates.Current) ignoredVersion=ignored.ToString();
             } catch (Exception) {}
             UpdateNotice();
             int pid;
@@ -227,6 +234,7 @@ namespace ChatGPTQuota
                 item.Checked=true;
                 selectedFrequency=item;
                 updateDays=days;
+                if (days==0) SetRetry(0);
                 try { Registry.SetValue(SettingsKey,"UpdateCheckDays",days,RegistryValueKind.DWord); }
                 catch (Exception) {
                     MessageBox.Show("无法保存自动检查更新的设置，本次运行仍将使用新设置。","ChatGPT Quota");
@@ -242,13 +250,27 @@ namespace ChatGPTQuota
             card.Present(data,busy,tray.PopupAnchor,tray.Text);
         }
 
-        void UpdateNotice()
+        void UpdateNotice(bool manual=false, bool failed=false)
         {
-            string notice=updateDays==0 ? null : availableVersion;
-            if (card.UpdateVersion==notice && !card.ShowingCheckResult) return;
+            // A manual check can show a skipped release once without restoring its dot.
+            if (current!=null && displayedDot!=ShowUpdateDot) UpdateIcon();
+            string notice=manual || ShowUpdateDot ? availableVersion : null;
+            if (!manual && card.UpdateVersion==notice && !card.ShowingCheckResult) return;
             card.UpdateVersion=notice;
-            card.SetUpdateStep(UpdateStep.Available);
-            if (card.Visible) PresentCard();
+            card.SetUpdateStep(failed ? UpdateStep.CheckFailed :
+                manual && notice==null ? UpdateStep.Current : UpdateStep.Available);
+            if (manual || card.Visible) PresentCard();
+        }
+
+        void IgnoreUpdate()
+        {
+            if (exiting || closed || card.UpdateVersion==null || card.ShowingCheckResult) return;
+            ignoredVersion=card.UpdateVersion;
+            UpdateNotice();
+            try { Registry.SetValue(SettingsKey,"IgnoredVersion",ignoredVersion); }
+            catch (Exception) {
+                MessageBox.Show("无法保存设置，仅本次运行忽略此版本。","ChatGPT Quota");
+            }
         }
 
         void CheckAutomaticUpdates()
@@ -265,30 +287,42 @@ namespace ChatGPTQuota
             catch(Exception) { MessageBox.Show("无法打开 GitHub 发布页。","ChatGPT Quota"); }
         }
 
+        void SetRetry(long value)
+        {
+            if (retryAt==value) return;
+            retryAt=value;
+            try { Registry.SetValue(SettingsKey,"UpdateRetryAt",value,RegistryValueKind.QWord); }
+            catch (Exception) {}
+        }
+
         void CheckForUpdates(bool manual)
         {
             if (checkingUpdates || closed || exiting) return;
             long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            if (!manual && !Updates.Due(lastUpdateCheck,now,updateDays)) return;
+            var check=manual ? UpdateCheck.Manual : Updates.Automatic(lastUpdateCheck,retryAt,now,updateDays);
+            if (check==UpdateCheck.None) return;
             checkingUpdates=true;
             checkNow.Enabled=false;
             checkNow.Text="检查中…";
-            // Count offline attempts, but never postpone the next automatic check with Now.
-            if (!manual) {
+            // Consume a retry before dispatch. Only the regular attempt starts a new cycle.
+            if (!manual) SetRetry(0);
+            if (check==UpdateCheck.Scheduled) {
                 lastUpdateCheck=now;
                 try { Registry.SetValue(SettingsKey,"LastUpdateCheck",now,RegistryValueKind.QWord); }
                 catch (Exception) {}
             }
             ThreadPool.QueueUserWorkItem(delegate {
                 var latest=Updates.Fetch();
-                try { card.BeginInvoke((Action)delegate { FinishUpdateCheck(latest,manual); }); }
+                try { card.BeginInvoke((Action)delegate { FinishUpdateCheck(latest,check); }); }
                 catch (InvalidOperationException) {} // The tray has already exited.
             });
         }
 
-        void FinishUpdateCheck(Version latest,bool manual)
+        void FinishUpdateCheck(Version latest,UpdateCheck check)
         {
             if (closed || exiting) return;
+            bool manual=check==UpdateCheck.Manual;
+            SetRetry(Updates.NextRetry(check,latest!=null,updateDays,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),retryAt));
             checkingUpdates=false;
             checkNow.Enabled=true;
             checkNow.Text=NowLabel;
@@ -301,11 +335,11 @@ namespace ChatGPTQuota
                     if(!manual) UpdateNotice();
                 }
             }
-            if (!manual) return;
-            card.UpdateVersion=availableVersion;
-            card.SetUpdateStep(latest==null ? UpdateStep.CheckFailed :
-                availableVersion==null ? UpdateStep.Current : UpdateStep.Available);
-            PresentCard();
+            if (manual) {
+                UpdateNotice(true,latest==null);
+                // A manual check may have occupied the network worker when the retry came due.
+                if (retryAt>0 && retryAt<=DateTimeOffset.UtcNow.ToUnixTimeSeconds()) CheckAutomaticUpdates();
+            }
         }
 
         void Check(bool refreshed=false)
@@ -318,12 +352,20 @@ namespace ChatGPTQuota
                 Refresh();
                 return;
             }
+            if (data.StaleUntil<=now) {
+                data=new Snapshot { Error="上次额度已过期，请刷新" };
+                refreshed=true;
+            }
             if (refreshed) UpdateDisplay();
             else if (UpdateTip() && card.Visible) {
                 card.AccessibleName=tray.Text;
                 card.Invalidate();
             }
             var delay=data.NextTick(now,Period-elapsed);
+            if (retryAt>0) {
+                var remaining=DateTimeOffset.FromUnixTimeSeconds(retryAt)-now;
+                if (remaining>TimeSpan.Zero && remaining<delay) delay=remaining;
+            }
             timer.Interval=(int)Math.Max(100,Math.Ceiling(delay.TotalMilliseconds));
             timer.Start();
         }
@@ -334,15 +376,15 @@ namespace ChatGPTQuota
             timer.Stop();
             busy=true;
             var now=DateTimeOffset.Now;
-            if (data!=null && (data.Expired(now) || now-lastQuery>Period+TimeSpan.FromMinutes(5))) data=null;
+            if (data!=null && (data.Stale || data.Expired(now) || now-lastQuery>Period+TimeSpan.FromMinutes(5))) data=null;
             UpdateDisplay();
             var token=shutdown.Token;
             var result=await System.Threading.Tasks.Task.Run(() => Query.Read(token));
             if (closed) return;
             if (exiting) { busy=false; ExitThread(); return; }
-            data=result;
             busy=false;
             lastQuery=DateTimeOffset.Now;
+            data=Snapshot.AfterQuery(data,result,lastQuery,Period);
             Check(refreshed:true);
         }
 
@@ -366,19 +408,28 @@ namespace ChatGPTQuota
         {
             UpdateTip();
             UpdateTrayMenu();
+            UpdateIcon();
+            if (card.Visible) PresentCard();
+        }
+
+        void UpdateIcon()
+        {
             int n=data==null ? -1 : data.TrayRemaining(trayMinutes);
+            bool dot=ShowUpdateDot;
+            bool stale=data!=null && data.Stale;
             bool light=Art.LightTaskbar();
             int pixels=Math.Max(16,SystemInformation.SmallIconSize.Width);
-            if (n!=displayed || light!=lightTaskbar || pixels!=iconPixels) {
+            if (n!=displayed || light!=lightTaskbar || pixels!=iconPixels || dot!=displayedDot || stale!=displayedStale) {
                 var old=current;
-                current=Art.TrayIcon(n,light,pixels);
+                current=Art.TrayIcon(n,light,pixels,dot,stale);
                 tray.Icon=current;
                 displayed=n;
+                displayedDot=dot;
+                displayedStale=stale;
                 lightTaskbar=light;
                 iconPixels=pixels;
                 if (old!=null) old.Dispose();
             }
-            if (card.Visible) PresentCard();
         }
 
         protected override void Dispose(bool disposing)
