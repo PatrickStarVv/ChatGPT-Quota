@@ -325,7 +325,8 @@ namespace ChatGPTQuota
             stop.ThrowIfCancellationRequested();
             var json = new JavaScriptSerializer();
             p.StandardInput.AutoFlush = true;
-                p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""chatgpt_quota_tray"",""title"":""ChatGPT Quota"",""version"":""1.7.2""}}}");
+            p.StandardInput.WriteLine(@"{""method"":""initialize"",""id"":1,""params"":{""clientInfo"":{""name"":""chatgpt_quota_tray"",""title"":""ChatGPT Quota"",""version"":"""
+                +Updates.Current.ToString(3)+@"""}}}");
             var clock = Stopwatch.StartNew();
             for (;;) {
                 int timeout = 25000 - (int)clock.ElapsedMilliseconds;

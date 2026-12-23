@@ -198,7 +198,7 @@ namespace ChatGPTQuota
         static void CheckTrayMenu()
         {
             using(var font=new Font("Microsoft YaHei UI",TrayMenu.FontSize))
-            using(var menu=new ContextMenuStrip()) {
+            using(var menu=new TrayContextMenu()) {
                 var style=new TrayMenu();
                 style.Apply(menu,font);
                 var parent=new ToolStripMenuItem("额度周期");
@@ -207,15 +207,22 @@ namespace ChatGPTQuota
                 sub.Items.Add(new ToolStripMenuItem("5小时") {Checked=true});
                 sub.Items.Add("周额度");
                 menu.Items.Add(parent);
-                menu.Items.Add("退出小组件");
-                Expect(!parent.ShowShortcutKeys && ((ToolStripMenuItem)sub.Items[0]).ShowShortcutKeys,
-                       "only the main menu drops the unused shortcut column");
+                var startup=new ToolStripMenuItem("开机自启") {Checked=true};
+                menu.Items.Add(startup);
+                var exit=new ExitMenuItem();
+                menu.Items.Add(exit);
+                Expect(!menu.ShowCheckMargin && !sub.ShowCheckMargin && !menu.ShowImageMargin && !sub.ShowImageMargin &&
+                       !parent.ShowShortcutKeys && !((ToolStripMenuItem)sub.Items[0]).ShowShortcutKeys,
+                       "no left gutters or shortcut columns in tray menus");
+                Expect(exit.Text=="退出" && exit.VersionText=="v"+Updates.Current.ToString(3) &&
+                       exit.VersionFont.SizeInPoints<font.SizeInPoints,"exit has a smaller dynamic version");
                 foreach(var list in new ToolStripDropDownMenu[]{menu,sub}) {
                     list.PerformLayout();
                     foreach(ToolStripItem item in list.Items) {
                         var r=item.Bounds;
-                        Expect(r.Height>=font.Height+8 && list.GetItemAt(r.Width/2,r.Top+1)==item &&
-                               list.GetItemAt(r.Width/2,r.Bottom-2)==item,"full menu row is clickable: "+item.Text);
+                        Expect(r.Height==parent.Height && r.Height>=font.Height+8 && r.Width==list.ClientSize.Width &&
+                               list.GetItemAt(2,r.Top+1)==item && list.GetItemAt(r.Right-2,r.Bottom-2)==item,
+                               "full-width hit target and consistent row height: "+item.Text);
                     }
                     using(var bmp=new Bitmap(list.Width,list.Height))
                     foreach(bool light in new[]{true,false}) {
@@ -223,21 +230,46 @@ namespace ChatGPTQuota
                         list.DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));
                     }
                 }
-                var wide=new ToolStripMenuItem("刷新间隔");
-                style.Apply((ToolStripDropDownMenu)wide.DropDown,font);
-                wide.DropDownItems.Add("30 分钟");
-                menu.Items.Add(wide);
+                var row=exit.Bounds;
+                int inset=TrayMenu.TextWidth("额",font);
+                int versionLeft=row.Right-inset-TrayMenu.TextWidth(exit.VersionText,exit.VersionFont);
+                int mid=row.Top+row.Height/2;
+                Expect(row.Left+exit.ExitWidth<versionLeft && menu.OverVersion(new Point(versionLeft,mid)) &&
+                       menu.OverVersion(new Point(row.Right-1,row.Bottom-1)) &&
+                       menu.OverVersion(new Point(row.Left+exit.ExitWidth,row.Top)) &&
+                       !menu.OverVersion(new Point(row.Left+exit.ExitWidth-1,mid)) &&
+                       !menu.OverVersion(new Point(startup.Bounds.Right-5,startup.Bounds.Top+3)),
+                       "version and its padding are inert, exit and startup remain active");
+                var refresh=new ToolStripMenuItem("刷新间隔");
+                var intervals=(ToolStripDropDownMenu)refresh.DropDown;
+                style.Apply(intervals,font,compact:true);
+                foreach(int m in Card.Choices) intervals.Items.Add(m+(m<10 ? "   " : " ")+"分钟");
+                menu.Items.Add(refresh);
                 menu.PerformLayout();
-                int narrowWidth=sub.GetPreferredSize(Size.Empty).Width;
-                int wideWidth=wide.DropDown.GetPreferredSize(Size.Empty).Width;
-                var work=Rectangle.FromLTRB(menu.Left-800,menu.Top,menu.Right+narrowWidth+4,menu.Bottom+400);
+                intervals.PerformLayout();
+                Expect(String.Join(",",Card.Choices)=="1,2,5,10" && intervals.Items.Count==4 &&
+                       Math.Abs(intervals.Font.SizeInPoints-9f)<.01f && intervals.Items[0].Height==parent.Height-1,
+                       "four compact refresh choices at 9 pt");
+                int widest=Math.Max(sub.GetPreferredSize(Size.Empty).Width,intervals.GetPreferredSize(Size.Empty).Width);
+                var work=Rectangle.FromLTRB(menu.Left-800,menu.Top,menu.Right+widest+13,menu.Bottom+400);
                 TrayMenu.AlignSubmenus(menu,work);
-                Expect(wideWidth>narrowWidth && menu.DefaultDropDownDirection==ToolStripDropDownDirection.Left,
-                       "all submenus open left when only the narrow one fits on the right");
-                work.Width+=wideWidth;
+                Expect(menu.DefaultDropDownDirection==ToolStripDropDownDirection.Left,
+                       "all submenus open left when the widest does not fit on the right");
+                work.Width++;
                 TrayMenu.AlignSubmenus(menu,work);
                 Expect(menu.DefaultDropDownDirection==ToolStripDropDownDirection.Right,
                        "all submenus open right when the widest fits");
+
+                // Reproduce WinForms restoring a selection after the item has lost the mouse.
+                var update=new ToolStripMenuItem("检查更新");
+                menu.Items.Add(update);
+                menu.PerformLayout();
+                foreach(var item in new ToolStripMenuItem[]{update,startup,exit,refresh}) {
+                    item.Select();
+                    Expect(item.Selected,"menu command selectable: "+item.Text);
+                    menu.LeaveRows();
+                    Expect(!item.Selected && startup.Checked,"clear stale hover without toggling: "+item.Text);
+                }
             }
         }
 
@@ -262,51 +294,55 @@ namespace ChatGPTQuota
 
         static void CheckUpdates()
         {
+            const string prefix="https://github.com/PatrickStarVv/ChatGPT-Quota/releases/tag/v";
+            const string url=prefix+"1.10.0";
             var latest=new Version(1,10,0);
-            Expect(Updates.ParseTag("v1.10.0")==latest && Updates.ParseTag("1.9.9")==new Version(1,9,9)
-                   && latest>Updates.ParseTag("1.9.9"),"numeric version ordering with and without v");
-            Expect(Updates.ParseTag(null)==null && Updates.ParseTag("1.2")==null &&
-                   Updates.ParseTag("v1.2.3.4")==null && Updates.ParseTag("v1.2.3-rc1")==null,"reject invalid version tags");
-            const string release=@"{""tag_name"":""v1.10.0"",""draft"":false,""prerelease"":false}";
-            Expect(Updates.ParseRelease(release)==latest,"stable GitHub release");
             Expect(Updates.Page=="https://github.com/PatrickStarVv/ChatGPT-Quota/releases/latest" &&
-                   Updates.ParseRelease(release.Replace("{","{\"body\":\"ignored\",\"assets\":[],")).Equals(latest),
-                   "stable release needs only a version and opens a fixed GitHub page");
-            Expect(Updates.ParseRelease(release.Replace("false,","true,"))==null &&
-                   Updates.ParseRelease(release.Replace("false}","true}"))==null,"ignore drafts and prereleases");
-            Expect(Updates.ParseRelease("{}")==null && Updates.ParseRelease(@"{""tag_name"":""v1.10.0""}")==null &&
-                   Updates.ParseRelease(release.Replace("v1.10.0","invalid"))==null,"reject incomplete or invalid releases");
-            Expect(Updates.NormalizeDays(0)==0 && Updates.NormalizeDays(1)==1 && Updates.NormalizeDays(7)==7,
-                   "preserve supported update intervals");
-            Expect(Updates.NormalizeDays(null)==1 && Updates.NormalizeDays("7")==1 && Updates.NormalizeDays(0L)==1
-                   && Updates.NormalizeDays(-1)==1 && Updates.NormalizeDays(2)==1,"default to daily for missing or invalid settings");
-            const long last=1700000000;
-            foreach (int days in new[]{1,7}) {
-                long due=last+days*86400L;
-                Expect(Updates.Due(0,42,days) && Updates.Due(last,last-1,days) && !Updates.Due(last,due-1,days)
-                       && Updates.Due(last,due,days),"first check, clock rollback and interval boundary, days="+days);
-            }
-            Expect(!Updates.Due(0,42,0) && !Updates.Due(last,last-1,0) && !Updates.Due(last,last+30*86400L,0),
-                   "skip all automatic checks when disabled");
-            Expect(!Updates.ShouldNotify(null,null,1) && !Updates.ShouldNotify("1.7.3",null,0) &&
-                   !Updates.ShouldNotify("1.7.3","1.7.3",7),"no dot when current, disabled or ignored");
-            Expect(Updates.ShouldNotify("1.7.3",null,1) && Updates.ShouldNotify("1.7.4","1.7.3",7),
-                   "an ignored release does not suppress the next one");
-            long retry=Updates.NextRetry(UpdateCheck.Scheduled,false,1,last+5,0);
-            Expect(retry==last+1805 && Updates.Automatic(last,retry,retry-1,1)==UpdateCheck.None &&
-                   Updates.Automatic(last,retry,retry,1)==UpdateCheck.Retry,"one retry 30 minutes after failure");
-            foreach(int days in new[]{1,7}) {
-                long next=last+86400L*days;
-                long pending=Updates.NextRetry(UpdateCheck.Retry,false,days,retry+2,0);
-                Expect(pending==0 && Updates.Automatic(last,pending,next-1,days)==UpdateCheck.None &&
-                       Updates.Automatic(last,retry,next,days)==UpdateCheck.Scheduled,
-                       "failed retry preserves original cycle, days="+days);
-            }
-            Expect(Updates.Automatic(last,retry,retry,0)==UpdateCheck.None &&
-                   Updates.NextRetry(UpdateCheck.Scheduled,false,0,last,0)==0,"never disables pending retry");
-            Expect(Updates.NextRetry(UpdateCheck.Manual,true,1,last,retry)==0 &&
-                   Updates.NextRetry(UpdateCheck.Manual,false,1,last,retry)==retry &&
-                   Updates.NextRetry(UpdateCheck.Manual,false,1,last,0)==0,"manual check cannot add a retry");
+                   Updates.ParseVersion("1.10.0")==latest && Updates.ParseVersion("1.9.9")<latest,
+                   "fixed release page and numeric cached versions");
+            foreach(int status in new[]{301,302,303,307,308})
+                Expect(Updates.ParseRedirect(status,url)==latest,"release redirect "+status);
+            foreach(int status in new[]{200,300,304,305,400,502})
+                Expect(Updates.ParseRedirect(status,url)==null,"reject non-redirect "+status);
+            foreach(string location in new[]{null,"",url.Substring(18),url.Replace("https:","http:"),
+                url.Replace("github.com","github.com.example"),url.Replace("github.com","github.com:443"),
+                url.Replace("github.com","github.com@other.example"),url.Replace("PatrickStarVv","someone"),
+                url.Replace("ChatGPT-Quota","CodexQuota"),url.Replace("releases/","a/../releases/"),
+                url.Replace("tag/","tag%2f"),url.Replace("/v","/"),url.Replace("/v","/V"),
+                url+"?q=a",url+"#tag",url+"/",url+"\r\n",url+","+url})
+                Expect(Updates.ParseRedirect(302,location)==null,"reject noncanonical release location");
+            foreach(string tag in new[]{"","1.2","1.2.3.4","01.2.3","v1.2.3","1.2.3-rc1","1.2.3+meta",
+                "1.+2.3","1.2.-3","1.2.3 ","1.2.2147483648"})
+                Expect(Updates.ParseRedirect(302,prefix+tag)==null,"reject invalid release tag "+tag);
+            Expect(!Updates.ShouldNotify(null,null) && !Updates.ShouldNotify("1.7.3","1.7.3") &&
+                   Updates.ShouldNotify("1.7.3",null) && Updates.ShouldNotify("1.7.4","1.7.3"),
+                   "only the ignored version suppresses the dot");
+
+            const long last=1700000000, due=last+86400;
+            Expect(Updates.Automatic(0,0,last)==UpdateCheck.Scheduled &&
+                   Updates.Automatic(last,0,last-1)==UpdateCheck.Scheduled &&
+                   Updates.Automatic(last,0,due-1)==UpdateCheck.None &&
+                   Updates.Automatic(last,0,due)==UpdateCheck.Scheduled &&
+                   Updates.Automatic(last,0,due+1)==UpdateCheck.Scheduled,
+                   "first launch, clock rollback, daily check and overdue restart");
+            long retry=Updates.NextRetry(UpdateCheck.Scheduled,false,last+5,0);
+            Expect(retry==last+1805 && Updates.Automatic(last,retry,retry-1)==UpdateCheck.None &&
+                   Updates.Automatic(last,retry,retry)==UpdateCheck.Retry &&
+                   Updates.Automatic(last,retry,retry+1)==UpdateCheck.Retry,
+                   "one retry 30 minutes after failure, including across restart");
+            Expect(Updates.UntilAutomatic(last,retry,DateTimeOffset.FromUnixTimeSeconds(retry-2).AddMilliseconds(350))
+                   ==TimeSpan.FromMilliseconds(1650) &&
+                   Updates.UntilAutomatic(last,0,DateTimeOffset.FromUnixTimeSeconds(last))==TimeSpan.FromHours(24),
+                   "existing timer wakes for the earlier automatic check");
+            Expect(Updates.NextRetry(UpdateCheck.Scheduled,true,last,0)==0 &&
+                   Updates.NextRetry(UpdateCheck.Retry,false,retry+2,0)==0 &&
+                   Updates.NextRetry(UpdateCheck.Retry,true,retry+2,0)==0 &&
+                   Updates.Automatic(last,retry,due)==UpdateCheck.Scheduled,
+                   "retry never repeats or delays the next daily cycle");
+            Expect(Updates.NextRetry(UpdateCheck.Manual,true,last,retry)==retry &&
+                   Updates.NextRetry(UpdateCheck.Manual,false,last,retry)==retry &&
+                   Updates.NextRetry(UpdateCheck.Manual,false,last,0)==0,
+                   "manual checks neither cancel nor schedule an automatic retry");
         }
 
         static void CheckStaleQuota()
@@ -337,7 +373,7 @@ namespace ChatGPTQuota
             old.Windows[0].resetsAt=old.Time.AddSeconds(-1).ToUnixTimeSeconds();
             Expect(Snapshot.AfterQuery(old,network,now,period)==network,"already expired response never reused");
             foreach(bool light in new[]{false,true})
-            using(var icon=Art.Tile(73,20,light,true,true)) {
+            using(var icon=Art.Tile(73,20,light,true,Art.Level(-1,light))) {
                 bool gray=false;
                 for(int y=4;y<20;y++) for(int x=0;x<20;x++)
                     if(icon.GetPixel(x,y).ToArgb()==Art.Level(-1,light).ToArgb()) gray=true;
@@ -350,6 +386,14 @@ namespace ChatGPTQuota
             using(var plain=Art.Tile(n,size,light))
             using(var marked=Art.Tile(n,size,light,true)) {
                 int diameter=(int)Math.Round(size*.15,MidpointRounding.AwayFromZero);
+                var tight=TrayBackground.Strip(new Rectangle(0,0,size,size),size);
+                var padded=TrayBackground.Strip(new Rectangle(-2*size,0,2*size,3*size),size);
+                if(tight.Size!=new Size(9,1) || padded.Size!=new Size(1,9) ||
+                   padded.Left<-2*size || padded.Right>-size-size/2 || padded.Top<size || padded.Bottom>2*size)
+                    throw new Exception("Sample strip left the icon slot or overlaps the digits");
+                for(int x=tight.Left;x<tight.Right;x++)
+                    if(plain.GetPixel(x,tight.Top).A!=0 || marked.GetPixel(x,tight.Top).A!=0)
+                        throw new Exception("Sample strip touches digits or dot at "+size+" px for "+n);
                 int ink=0, normalTop=size, markedTop=size;
                 for(int y=0;y<size;y++) for(int x=0;x<size;x++) {
                     if(plain.GetPixel(x,y).A!=0) normalTop=Math.Min(normalTop,y);
@@ -371,12 +415,143 @@ namespace ChatGPTQuota
             }
         }
 
+        static void CheckSampleSchedule()
+        {
+            var day=new DateTime(2026,12,31);
+            var morning=day.AddHours(11);
+            var evening=day.AddHours(19);
+            Expect(TrayBackground.NextSample(day)==morning &&
+                   TrayBackground.NextSample(morning.AddTicks(-1))==morning &&
+                   TrayBackground.NextSample(morning)==evening &&
+                   TrayBackground.NextSample(evening.AddTicks(-1))==evening,
+                   "local fallback slots at 11 and 19, strictly after the last sample");
+            Expect(TrayBackground.NextSample(evening)==new DateTime(2027,1,1,11,0,0) &&
+                   TrayBackground.NextSample(day.AddDays(3).AddHours(15))==evening.AddDays(3),
+                   "next local slot after midnight or missed days");
+            foreach(int minutes in Card.Choices) {
+                var next=TrayBackground.NextSample(day);
+                int count=0;
+                for(var t=day.AddSeconds(17);t<day.AddDays(1);t=t.AddMinutes(minutes)) {
+                    if(t<next) continue;
+                    count++;
+                    next=TrayBackground.NextSample(t);
+                }
+                Expect(count==2 && next==morning.AddDays(1),
+                       "two fallback slots with a "+minutes+" minute refresh interval");
+            }
+        }
+
+        static void CheckBackground()
+        {
+            CheckSampleSchedule();
+            bool onTaskbar;
+            Expect(TrayBackground.Read(Rectangle.Empty,20,out onTaskbar)<0 && !onTaskbar &&
+                   TrayBackground.Strip(new Rectangle(0,0,300,300),20).IsEmpty,
+                   "hidden and invalid icon bounds skip sampling");
+            using(var hidden=new NativeTrayIcon()) Expect(hidden.Bounds().IsEmpty,"unregistered tray cannot sample the desktop");
+            var bands=(TrayPalette[])Enum.GetValues(typeof(TrayPalette));
+            var colors=new System.Collections.Generic.HashSet<int>();
+            int[] levels={91,35,18,-1};
+            var examples=new[]{0x1E222C,0x5A5B51,0x767676,0x929292,0xECEFF3};
+            for(int i=0;i<examples.Length;i++) {
+                double value=TrayBackground.Luminance(Color.FromArgb(examples[i]));
+                var band=TrayBackground.Choose(value);
+                if(band!=bands[i]) throw new Exception("Wrong tray palette for "+examples[i].ToString("X6"));
+                var distinct=new System.Collections.Generic.HashSet<int>();
+                foreach(int n in levels) {
+                    var ink=TrayBackground.Ink(n,band);
+                    if(ink.A!=255 || !distinct.Add(ink.ToArgb())) throw new Exception("Indistinct ink in "+band);
+                    colors.Add(ink.ToArgb());
+                }
+                // Include the actual dot ink, independent of antialiasing coverage.
+                using(var tile=Art.Tile(91,32,band>=TrayPalette.LightGray,true))
+                    colors.Add(tile.GetPixel(29,2).ToArgb());
+                for(int n=0;n<=100;n++)
+                    if(TrayBackground.Ink(n,band)!=TrayBackground.Ink(n>=50?91:n>=20?35:18,band))
+                        throw new Exception("Wrong quota range in "+band);
+            }
+            Expect(bands.Length==5 && colors.Count==20,"five distinct palettes, 20 colors including stale and dots");
+            int[] previous={0x9AE3C2,0xEED287,0xFBC8CC};
+            for(int i=0;i<3;i++) {
+                double ratio=TrayBackground.Luminance(TrayBackground.Ink(levels[i],TrayPalette.MediumGray)) /
+                    TrayBackground.Luminance(Color.FromArgb(previous[i]));
+                Expect(ratio>=.95 && ratio<=.97,"medium gray luminance reduced by 3–5% for "+levels[i]);
+            }
+            double[] boundaries={.05,.14,.189,.8};
+            for(int i=0;i<boundaries.Length;i++) {
+                double b=boundaries[i];
+                Expect(TrayBackground.Choose(b-.001)==bands[i] && TrayBackground.Choose(b)==bands[i+1] &&
+                       TrayBackground.Choose(b+.002,bands[i])==bands[i] &&
+                       TrayBackground.Choose(b-.002,bands[i+1])==bands[i+1],"stable transition at "+b);
+            }
+            var slot=new Rectangle(-48,20,48,72);
+            var side=TrayBackground.Strip(slot,24);
+            Expect(side==new Rectangle(-38,51,1,9) && slot.Contains(side),
+                   "padded taskbar samples nine pixels beside the 24 px icon, including on a left monitor");
+            using(var row=new Bitmap(9,1))
+            using(var column=new Bitmap(1,9)) {
+                var olive=Color.FromArgb(90,91,81);
+                for(int x=0;x<9;x++) {
+                    var pixel=x<2 ? Color.Black : x>=7 ? Color.White : olive;
+                    row.SetPixel(x,0,pixel);
+                    column.SetPixel(0,x,pixel);
+                }
+                double bg=TrayBackground.Median(row);
+                TrayPalette band=TrayBackground.Choose(bg,TrayPalette.Light);
+                Expect(Math.Abs(bg-.1025)<.0001 && band==TrayPalette.DarkGray &&
+                       TrayBackground.Median(column)==bg,"both sample directions tolerate four outliers");
+                Color high=TrayBackground.Ink(91,band), mid=TrayBackground.Ink(35,band);
+                Color low=TrayBackground.Ink(18,band), stale=TrayBackground.Ink(-1,band);
+                Expect(high.G>high.B && high.B>high.R && mid.R>mid.G && mid.G>mid.B &&
+                       low.R>low.G && low.G>low.B && stale!=high && stale!=low && stale!=mid,
+                       "green, amber, red and stale remain distinct on reported taskbar");
+                Expect((high.ToArgb()&0xffffff)==0x89DEB9 && (mid.ToArgb()&0xffffff)==0xEBCF84 &&
+                       (low.ToArgb()&0xffffff)==0xF6B2A9,"muted olive palette");
+                for(int g=86;g<=106;g++) {
+                    double shade=TrayBackground.Luminance(Color.FromArgb(g-1,g,g-10));
+                    if(TrayBackground.Choose(shade,band)!=band)
+                        throw new Exception("Texture changed the mint shade at green="+g);
+                }
+                int masks=0;
+                foreach(int size in new[]{16,20,24,28,32})
+                foreach(int n in new[]{91,100})
+                foreach(bool dot in new[]{false,true})
+                using(var adapted=Art.Tile(n,size,false,dot,high))
+                using(var original=Art.Tile(n,size,false,dot)) {
+                    bool found=false;
+                    for(int y=0;y<size;y++) for(int x=0;x<size;x++) {
+                        Color before=original.GetPixel(x,y), after=adapted.GetPixel(x,y);
+                        if(before.A!=after.A || (before.R>before.G && before!=after))
+                            throw new Exception("Mask or dot changed");
+                        found|=after==high;
+                    }
+                    if(found) masks++;
+                }
+                Expect(masks==20,"adaptive color preserves 91 and 100 glyphs and dots at all five scales");
+            }
+            double lowest=Double.MaxValue;
+            for(int i=0;i<=10000;i++) {
+                double bg=i/10000.0;
+                foreach(var prior in bands)
+                foreach(int level in levels) {
+                    var band=TrayBackground.Choose(bg,prior);
+                    double ink=TrayBackground.Luminance(TrayBackground.Ink(level,band));
+                    double contrast=(Math.Max(ink,bg)+.05)/(Math.Min(ink,bg)+.05);
+                    lowest=Math.Min(lowest,contrast);
+                    if(contrast<3 && (bg<.176 || bg>=.193 || level<0))
+                        throw new Exception("Low contrast outside the gray transition at "+bg+" for "+level);
+                }
+            }
+            Expect(lowest>=2.79,"contrast across 10001 backgrounds and all previous palettes, minimum "+lowest.ToString("F3"));
+        }
+
         static void CheckTray(string dir)
         {
+            CheckBackground();
             Expect(Art.Level(35,true)==Color.FromArgb(179,119,0) && Art.Level(35,false)==Color.FromArgb(255,202,100) &&
                    Art.Level(19,true)==Color.FromArgb(176,29,32) && Art.Level(50,true)==Color.FromArgb(23,101,78) &&
                    Art.Level(19,false)==Color.FromArgb(255,133,127) && Art.Level(50,false)==Color.FromArgb(122,214,178),
-                   "only light-theme amber changed");
+                   "standard tray colors unchanged");
             foreach(bool light in new[]{false,true}) {
                 var low=Art.Level(0,light);
                 var mid=Art.Level(20,light);
@@ -574,6 +749,15 @@ namespace ChatGPTQuota
             var reset=Decode(@"{""rateLimits"":{""primary"":{""usedPercent"":0}}}");
             reset.Windows[0].resetsAt=DateTimeOffset.Now.AddSeconds(60).ToUnixTimeSeconds();
             Expect(!reset.Expired(DateTime.Now) && reset.Expired(DateTime.Now.AddSeconds(65)),"refresh on reset");
+            foreach(int saved in new[]{1,2,5,10,15,30})
+                using(var savedPanel=new Card(delegate {},saved))
+                    Expect(savedPanel.Minutes==(saved>10 ? 5 : saved),"saved refresh interval "+saved);
+            using(var panel=new Card(delegate {})) {
+                IntPtr original=panel.Handle;
+                panel.Close();
+                Expect(!panel.IsDisposed && !panel.Visible && panel.Handle==original,
+                       "user close preserves the panel handle for callbacks and reopening");
+            }
             foreach (float dpi in new [] {1f,1.25f,1.5f,2f}) {
                 int clicked=0;
                 using(var panel=new Card(delegate { clicked++; }, -1)) {
@@ -588,7 +772,7 @@ namespace ChatGPTQuota
                             throw new Exception("interval indicator must be read-only");
                     }
                     panel.SetInterval(99);
-                    Expect(panel.Minutes==30,"ignore invalid interval at "+dpi);
+                    Expect(panel.Minutes==10,"ignore invalid interval at "+dpi);
                     panel.ClickAt(new Point((int)(250*dpi),footer));
                     Expect(clicked==1,"all intervals and manual refresh at "+dpi);
                     int updates=0,ignores=0;

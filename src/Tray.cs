@@ -4,10 +4,9 @@ using System.Drawing;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using ChatGPTQuotaSetup;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.2.0")]
 [assembly: System.Reflection.AssemblyTitle("ChatGPT Quota")]
-[assembly: System.Reflection.AssemblyProduct("ChatGPT Quota")]
 
 namespace ChatGPTQuota
 {
@@ -18,7 +17,7 @@ namespace ChatGPTQuota
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            if(args.Length==1 && args[0]=="--uninstall") return ChatGPTQuotaSetup.Setup.Uninstall();
+            if(args.Length==1 && args[0]=="--uninstall") return Setup.Uninstall();
             bool owner;
             using (var mutex = new Mutex(true, @"Local\ChatGPTQuotaTray.v1", out owner)) {
                 if (!owner) {
@@ -39,7 +38,7 @@ namespace ChatGPTQuota
         const string SettingsKey = @"HKEY_CURRENT_USER\Software\ChatGPT-Quota";
         const string TrayWindowKey = "TrayWindowMinutes";
         readonly NativeTrayIcon tray = new NativeTrayIcon();
-        readonly ContextMenuStrip menu = new ContextMenuStrip();
+        readonly TrayContextMenu menu = new TrayContextMenu();
         readonly TrayMenu menuStyle=new TrayMenu();
         readonly Font menuFont=new Font("Microsoft YaHei UI",TrayMenu.FontSize);
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval=15000 };
@@ -47,14 +46,18 @@ namespace ChatGPTQuota
         readonly ToolStripMenuItem startup;
         ToolStripMenuItem trayDisplay;
         int trayMinutes=QuotaWindow.FiveHours;
-        const string NowLabel = "Now";
+        const string CheckLabel = "检查更新";
         readonly ToolStripMenuItem checkNow;
-        ToolStripMenuItem selectedFrequency;
-        int updateDays=1;
         long lastUpdateCheck, retryAt;
         string availableVersion, ignoredVersion;
-        bool displayedDot, displayedStale;
-        bool ShowUpdateDot { get { return Updates.ShouldNotify(availableVersion,ignoredVersion,updateDays); } }
+        bool displayedDot;
+        Color displayedInk;
+        TrayPalette? sampledPalette;
+        DateTime nextSample;
+        bool initialSamplePending=true;
+        bool systemLight;
+        int themePending;
+        bool ShowUpdateDot { get { return Updates.ShouldNotify(availableVersion,ignoredVersion); } }
         bool checkingUpdates;
         Snapshot data;
         bool busy, closed;
@@ -79,13 +82,12 @@ namespace ChatGPTQuota
                 trayMinutes=Snapshot.TrayPeriod(Registry.GetValue(SettingsKey,TrayWindowKey,null));
             } catch (Exception) {}
             try {
-                updateDays=Updates.NormalizeDays(Registry.GetValue(SettingsKey,"UpdateCheckDays",1));
                 lastUpdateCheck=Registry.GetValue(SettingsKey,"LastUpdateCheck",null) as long? ?? 0L;
                 retryAt=Registry.GetValue(SettingsKey,"UpdateRetryAt",null) as long? ?? 0L;
-                if (updateDays==0 || retryAt>DateTimeOffset.UtcNow.ToUnixTimeSeconds()+1800) retryAt=0;
-                var cached=Updates.ParseTag(Registry.GetValue(SettingsKey,"LatestVersion",null) as string);
+                if (retryAt<=lastUpdateCheck || retryAt>DateTimeOffset.UtcNow.ToUnixTimeSeconds()+Updates.RetryDelay) retryAt=0;
+                var cached=Updates.ParseVersion(Registry.GetValue(SettingsKey,"LatestVersion",null) as string);
                 if (cached!=null && cached>Updates.Current) availableVersion=cached.ToString();
-                var ignored=Updates.ParseTag(Registry.GetValue(SettingsKey,"IgnoredVersion",null) as string);
+                var ignored=Updates.ParseVersion(Registry.GetValue(SettingsKey,"IgnoredVersion",null) as string);
                 if (ignored!=null && ignored>Updates.Current) ignoredVersion=ignored.ToString();
             } catch (Exception) {}
             UpdateNotice();
@@ -98,24 +100,15 @@ namespace ChatGPTQuota
             },null,Timeout.Infinite,true);
             menuStyle.Apply(menu,menuFont);
             menu.Items.Add(IntervalMenu());
-            checkNow = new ToolStripMenuItem(NowLabel,null,delegate { CheckForUpdates(true); });
+            checkNow = new ToolStripMenuItem(CheckLabel,null,delegate { CheckForUpdates(true); });
             startup = new ToolStripMenuItem("开机自启",null,ToggleStartup);
-            var updates=new ToolStripMenuItem("检查更新");
-            var choices=(ToolStripDropDownMenu)updates.DropDown;
-            menuStyle.Apply(choices,menuFont);
-            choices.Items.Add(checkNow);
-            choices.Items.Add(new ToolStripSeparator());
-            AddUpdateChoice(choices,"每天",1);
-            AddUpdateChoice(choices,"每周",7);
-            AddUpdateChoice(choices,"永不",0);
-            choices.Items.Add(new ToolStripSeparator());
-            string version="v"+Updates.Current.ToString(3);
-            choices.Items.Add(new ToolStripMenuItem(version) { Enabled=false });
-            menu.Items.Add(updates);
+            menu.Items.Add(checkNow);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(startup);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("退出小组件",null,delegate { RequestExit(); });
+            var exit=new ExitMenuItem();
+            exit.Click+=delegate { RequestExit(); };
+            menu.Items.Add(exit);
             menu.Opening += delegate {
                 card.Hide();
                 menuStyle.SetTheme(Art.LightTaskbar());
@@ -130,28 +123,25 @@ namespace ChatGPTQuota
                 Check();
                 PresentCard();
             };
-            SystemEvents.UserPreferenceChanged+=OnThemeChanged;
+            tray.Registered+=OnThemeChanged;
+            SystemEvents.UserPreferenceChanged+=OnPreferenceChanged;
             SystemEvents.DisplaySettingsChanged+=OnThemeChanged;
             timer.Tick += delegate { Check(); };
             Refresh();
             tray.Visible=true;
+            CheckAutomaticUpdates();
         }
 
-        static string LaunchCommand { get { return "\"" + Application.ExecutablePath + "\""; } }
         static bool IsStartup()
         {
-            try {
-                return String.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\"+StartupKey,StartupName,null) as string,
-                                     LaunchCommand,StringComparison.OrdinalIgnoreCase);
-            } catch (Exception) { return false; }
+            try { return Setup.StartupEnabled(StartupKey,StartupName,Application.ExecutablePath); }
+            catch (Exception) { return false; }
         }
         void ToggleStartup(object sender,EventArgs e)
         {
             try {
-                using (var key=Registry.CurrentUser.CreateSubKey(StartupKey)) {
-                    if (IsStartup()) key.DeleteValue(StartupName,false);
-                    else key.SetValue(StartupName,LaunchCommand);
-                }
+                string exe=Application.ExecutablePath;
+                Setup.SyncStartup(StartupKey,StartupName,exe,!Setup.StartupEnabled(StartupKey,StartupName,exe));
             } catch (Exception) { MessageBox.Show("无法更改开机自启设置，请检查系统权限。","ChatGPT 额度"); }
         }
 
@@ -203,10 +193,10 @@ namespace ChatGPTQuota
         {
             var intervals=new ToolStripMenuItem("刷新间隔");
             var list=(ToolStripDropDownMenu)intervals.DropDown;
-            menuStyle.Apply(list,menuFont);
+            menuStyle.Apply(list,menuFont,compact:true);
             foreach(int minutes in Card.Choices) {
                 string label=minutes+" 分钟";
-                var choice=new ToolStripMenuItem((minutes<10 ? "  " : "")+label) {
+                var choice=new ToolStripMenuItem(minutes+(minutes<10 ? "   " : " ")+"分钟") {
                     AccessibleName=label, Checked=card.Minutes==minutes
                 };
                 choice.Click+=delegate {
@@ -222,27 +212,6 @@ namespace ChatGPTQuota
                 list.Items.Add(choice);
             }
             return intervals;
-        }
-
-        void AddUpdateChoice(ToolStripDropDownMenu choices,string label,int days)
-        {
-            var item=new ToolStripMenuItem(label) { Checked=updateDays==days };
-            if (item.Checked) selectedFrequency=item;
-            item.Click+=delegate {
-                if (updateDays==days) return;
-                selectedFrequency.Checked=false;
-                item.Checked=true;
-                selectedFrequency=item;
-                updateDays=days;
-                if (days==0) SetRetry(0);
-                try { Registry.SetValue(SettingsKey,"UpdateCheckDays",days,RegistryValueKind.DWord); }
-                catch (Exception) {
-                    MessageBox.Show("无法保存自动检查更新的设置，本次运行仍将使用新设置。","ChatGPT Quota");
-                }
-                UpdateNotice();
-                CheckAutomaticUpdates();
-            };
-            choices.Items.Add(item);
         }
 
         void PresentCard()
@@ -276,7 +245,7 @@ namespace ChatGPTQuota
         void CheckAutomaticUpdates()
         {
 #if !NO_UPDATE_CHECK
-            if (updateDays!=0) CheckForUpdates(false);
+            CheckForUpdates(false);
 #endif
         }
 
@@ -299,7 +268,7 @@ namespace ChatGPTQuota
         {
             if (checkingUpdates || closed || exiting) return;
             long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var check=manual ? UpdateCheck.Manual : Updates.Automatic(lastUpdateCheck,retryAt,now,updateDays);
+            var check=manual ? UpdateCheck.Manual : Updates.Automatic(lastUpdateCheck,retryAt,now);
             if (check==UpdateCheck.None) return;
             checkingUpdates=true;
             checkNow.Enabled=false;
@@ -322,10 +291,10 @@ namespace ChatGPTQuota
         {
             if (closed || exiting) return;
             bool manual=check==UpdateCheck.Manual;
-            SetRetry(Updates.NextRetry(check,latest!=null,updateDays,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),retryAt));
+            SetRetry(Updates.NextRetry(check,latest!=null,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),retryAt));
             checkingUpdates=false;
             checkNow.Enabled=true;
-            checkNow.Text=NowLabel;
+            checkNow.Text=CheckLabel;
             if (latest!=null) {
                 string available=latest>Updates.Current ? latest.ToString() : null;
                 if (available!=availableVersion) {
@@ -337,16 +306,18 @@ namespace ChatGPTQuota
             }
             if (manual) {
                 UpdateNotice(true,latest==null);
-                // A manual check may have occupied the network worker when the retry came due.
-                if (retryAt>0 && retryAt<=DateTimeOffset.UtcNow.ToUnixTimeSeconds()) CheckAutomaticUpdates();
+                // A scheduled check or retry may have come due during the manual request.
+                CheckAutomaticUpdates();
             }
         }
 
         void Check(bool refreshed=false)
         {
             if (busy || closed || exiting) return;
-            CheckAutomaticUpdates();
             var now=DateTimeOffset.Now;
+            CheckAutomaticUpdates();
+            // Reuse the existing timer. A queued theme change will sample on the UI thread.
+            if(now.DateTime>=nextSample && Volatile.Read(ref themePending)==0) UpdateIcon(true);
             var elapsed=now-lastQuery;
             if (data==null || elapsed>=Period || elapsed<TimeSpan.Zero || data.Expired(now)) {
                 Refresh();
@@ -362,10 +333,10 @@ namespace ChatGPTQuota
                 card.Invalidate();
             }
             var delay=data.NextTick(now,Period-elapsed);
-            if (retryAt>0) {
-                var remaining=DateTimeOffset.FromUnixTimeSeconds(retryAt)-now;
-                if (remaining>TimeSpan.Zero && remaining<delay) delay=remaining;
-            }
+            var untilSample=nextSample-now.DateTime;
+            if (untilSample>TimeSpan.Zero && untilSample<delay) delay=untilSample;
+            var untilUpdate=Updates.UntilAutomatic(lastUpdateCheck,retryAt,now);
+            if (untilUpdate>TimeSpan.Zero && untilUpdate<delay) delay=untilUpdate;
             timer.Interval=(int)Math.Max(100,Math.Ceiling(delay.TotalMilliseconds));
             timer.Start();
         }
@@ -383,17 +354,40 @@ namespace ChatGPTQuota
             if (closed) return;
             if (exiting) { busy=false; ExitThread(); return; }
             busy=false;
+            // The startup query starts before the icon is registered. Give an initially
+            // hidden or covered icon one more chance on the next completed refresh.
+            if(initialSamplePending && lastQuery!=default(DateTimeOffset)) {
+                initialSamplePending=false;
+                nextSample=DateTime.MinValue;
+            }
             lastQuery=DateTimeOffset.Now;
             data=Snapshot.AfterQuery(data,result,lastQuery,Period);
             Check(refreshed:true);
         }
 
+        void OnPreferenceChanged(object sender,UserPreferenceChangedEventArgs e)
+        {
+            switch(e.Category) {
+                case UserPreferenceCategory.Color:
+                case UserPreferenceCategory.VisualStyle:
+                case UserPreferenceCategory.General:
+                case UserPreferenceCategory.Desktop:
+                case UserPreferenceCategory.Window:
+                case UserPreferenceCategory.Accessibility:
+                    OnThemeChanged(sender,e);
+                    break;
+            }
+        }
+
         void OnThemeChanged(object sender,EventArgs e)
         {
-            if (!closed && card.IsHandleCreated) {
-                try { card.BeginInvoke((Action)delegate { if (!closed) UpdateDisplay(); }); }
-                catch (InvalidOperationException) { }
-            }
+            if(closed || exiting || !card.IsHandleCreated || Interlocked.Exchange(ref themePending,1)!=0) return;
+            try {
+                card.BeginInvoke((Action)delegate {
+                    Interlocked.Exchange(ref themePending,0);
+                    if(!closed && !exiting) UpdateDisplay(true);
+                });
+            } catch(InvalidOperationException) { Interlocked.Exchange(ref themePending,0); }
         }
 
         bool UpdateTip()
@@ -404,28 +398,42 @@ namespace ChatGPTQuota
             return true;
         }
 
-        void UpdateDisplay()
+        void UpdateDisplay(bool sample=false)
         {
             UpdateTip();
             UpdateTrayMenu();
-            UpdateIcon();
+            UpdateIcon(sample);
             if (card.Visible) PresentCard();
         }
 
-        void UpdateIcon()
+        void UpdateIcon(bool sample=false)
         {
             int n=data==null ? -1 : data.TrayRemaining(trayMinutes);
             bool dot=ShowUpdateDot;
-            bool stale=data!=null && data.Stale;
-            bool light=Art.LightTaskbar();
             int pixels=Math.Max(16,SystemInformation.SmallIconSize.Width);
-            if (n!=displayed || light!=lightTaskbar || pixels!=iconPixels || dot!=displayedDot || stale!=displayedStale) {
+            if(sample || current==null) {
+                nextSample=TrayBackground.NextSample(DateTimeOffset.Now.DateTime);
+                bool theme=Art.LightTaskbar();
+                bool onTaskbar=false;
+                double next=sample ? TrayBackground.Read(tray.Bounds(),pixels,out onTaskbar) : -1;
+                // A temporarily covered icon should keep its last good color until a theme change.
+                if(next>=0) {
+                    sampledPalette=TrayBackground.Choose(next,sampledPalette);
+                    if(onTaskbar) initialSamplePending=false;
+                }
+                else if(theme!=systemLight) sampledPalette=null;
+                systemLight=theme;
+            }
+            TrayPalette palette=sampledPalette ?? (systemLight ? TrayPalette.Light : TrayPalette.Dark);
+            bool light=palette>=TrayPalette.LightGray;
+            Color ink=TrayBackground.Ink(data!=null && data.Stale ? -1 : n,palette);
+            if (n!=displayed || light!=lightTaskbar || pixels!=iconPixels || dot!=displayedDot || ink!=displayedInk) {
                 var old=current;
-                current=Art.TrayIcon(n,light,pixels,dot,stale);
+                current=Art.TrayIcon(n,light,pixels,dot,ink);
                 tray.Icon=current;
                 displayed=n;
                 displayedDot=dot;
-                displayedStale=stale;
+                displayedInk=ink;
                 lightTaskbar=light;
                 iconPixels=pixels;
                 if (old!=null) old.Dispose();
@@ -440,7 +448,8 @@ namespace ChatGPTQuota
                 stopSignal.Dispose();
                 if (busy && !exiting) shutdown.Cancel();
                 shutdown.Dispose();
-                SystemEvents.UserPreferenceChanged-=OnThemeChanged;
+                tray.Registered-=OnThemeChanged;
+                SystemEvents.UserPreferenceChanged-=OnPreferenceChanged;
                 SystemEvents.DisplaySettingsChanged-=OnThemeChanged;
                 timer.Dispose();
                 tray.Visible=false;

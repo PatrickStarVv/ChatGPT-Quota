@@ -11,8 +11,6 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("ChatGPT Quota 安装程序")]
-[assembly: AssemblyProduct("ChatGPT Quota")]
-[assembly: AssemblyVersion("1.7.2.0")]
 
 namespace ChatGPTQuotaSetup
 {
@@ -121,7 +119,8 @@ namespace ChatGPTQuotaSetup
                 }
             };
             string versions=upgrade ? "v"+version+" → v"+Release : "v"+Release+(installed && canInstall ? "   已安装" : "");
-            Caption("任务栏额度小组件   ·   "+versions,81,54,380,22,9,false,muted);
+            Add(new Label {Name="VersionLine",ForeColor=muted,TextAlign=ContentAlignment.MiddleLeft},
+                "任务栏额度小组件   ·   "+versions,81,54,380,22,9);
             Caption("安装位置",Edge-4,103,432,24,10,true,ForeColor);
             Add(path,legacy ? MigrationFolder(location) : location,Edge,137,chooseFolder?344:RightEdge-Edge,29);
             path.AutoSize=false;
@@ -285,8 +284,11 @@ namespace ChatGPTQuotaSetup
         {
             using(var source=Registry.CurrentUser.OpenSubKey(oldKey))
             using(var target=Registry.CurrentUser.CreateSubKey(newKey)) {
-                CopyPreference(source,target,"RefreshMinutes",new[]{1,2,5,10,15,30});
-                CopyPreference(source,target,"UpdateCheckDays",new[]{0,1,7});
+                object minutes=source==null ? null : source.GetValue("RefreshMinutes");
+                if(minutes is int && Array.IndexOf(new[]{1,2,5,10},(int)minutes)>=0)
+                    target.SetValue("RefreshMinutes",minutes,RegistryValueKind.DWord);
+                else target.DeleteValue("RefreshMinutes",false);
+                target.DeleteValue("UpdateCheckDays",false);
                 target.DeleteValue("LastUpdateCheck",false);
                 target.DeleteValue("UpdateRetryAt",false);
                 target.DeleteValue("LatestVersion",false);
@@ -295,44 +297,21 @@ namespace ChatGPTQuotaSetup
             ClearSettings(oldKey);
         }
 
-        static void CopyPreference(RegistryKey source,RegistryKey target,string name,int[] choices)
-        {
-            object value=source==null ? null : source.GetValue(name);
-            if(value is int && Array.IndexOf(choices,(int)value)>=0)
-                target.SetValue(name,value,RegistryValueKind.DWord);
-            else target.DeleteValue(name,false);
-        }
-
         internal static void FinishSettings(string oldKey,string newKey,bool migrate)
         {
             if(migrate) MigrateSettings(oldKey,newKey);
             else {
-                using(var key=Registry.CurrentUser.OpenSubKey(newKey,true))
-                    if(key!=null) key.DeleteValue("LatestNotes",false);
+                using(var key=Registry.CurrentUser.OpenSubKey(newKey,true)) {
+                    if(key==null) return;
+                    key.DeleteValue("LatestNotes",false);
+                    key.DeleteValue("UpdateCheckDays",false);
+                }
             }
         }
 
-        internal static void CleanOldDownloads(string root)
-        {
-            try {
-                if(!Directory.Exists(root) || (File.GetAttributes(root)&FileAttributes.ReparsePoint)!=0) return;
-                foreach(string dir in Directory.EnumerateDirectories(root)) {
-                    Guid id;
-                    if(!Guid.TryParseExact(Path.GetFileName(dir),"N",out id)) continue;
-                    try {
-                        if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0) continue;
-                        string file=Path.Combine(dir,"ChatGPT-Quota-Setup.exe");
-                        if(!File.Exists(file) || (File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0) continue;
-                        File.Delete(file);
-                        Directory.Delete(dir,false);
-                    } catch(IOException) {} catch(UnauthorizedAccessException) {}
-                }
-            } catch(IOException) {} catch(UnauthorizedAccessException) {}
-        }
-        async void Execute(object sender,EventArgs e)
+        void Execute(object sender,EventArgs e)
         {
             if(busy) return;
-            bool allowShortcut=desktop.Enabled;
             bool uninstall=sender==remove;
             bool clearSettings=false;
             if(uninstall) {
@@ -342,6 +321,15 @@ namespace ChatGPTQuotaSetup
                     clearSettings=clear.Checked;
                 }
             }
+            ExecuteChange(uninstall,clearSettings);
+        }
+
+        async void ExecuteChange(bool uninstall,bool clearSettings)
+        {
+            if(busy) return;
+            string operation=uninstall ? "卸载" : actionName;
+            bool allowShortcut=desktop.Enabled,committed=false;
+            string warning="";
             try {
                 if(InstalledVersion()!=previousVersion) throw new IOException("已安装的版本有变化，请重新打开安装程序。");
                 string oldDir=installed ? InstalledFolder(legacy) : null;
@@ -357,41 +345,50 @@ namespace ChatGPTQuotaSetup
                 busy=true;
                 remove.Enabled=action.Enabled=cancel.Enabled=browse.Enabled=path.Enabled=startup.Enabled=desktop.Enabled=launch.Enabled=false;
                 if (uninstall) remove.Text="卸载中…"; else action.Text=actionName+"中…";
-                string message=uninstall ? DisplayName+" 已卸载。" : DisplayName+" "+Release+" 已安装到 "+dir+"。";
                 int status=await Task.Run(()=>ApplyChange(dir,previousExe,uninstall,launchAfter,()=>
                     uninstall ? RemoveProduct(linkOption) : Install(dir,start,previousVersion,linkOption),delegate {
-                    if(installed && !legacy && new Version(previousVersion)<new Version(1,7,0) && (!uninstall || clearSettings))
-                        CleanOldDownloads(Path.Combine(Path.GetTempPath(),AppId));
+                    committed=true;
                     if(uninstall) {
-                        message+=FinishRemoval(links,previousExe,legacy,clearSettings);
+                        warning+=FinishRemoval(links,previousExe,legacy,clearSettings);
                         return;
                     }
                     try { links.Finish(false,selected); }
-                    catch(Exception) { message+="\n未能清理旧的桌面快捷方式。"; }
+                    catch(Exception) { warning+="\n未能清理旧的桌面快捷方式。"; }
                     try { FinishSettings(@"Software\"+LegacySetting,PreferencesKey,legacy); }
-                    catch(Exception) { message+="\n部分小组件设置未能同步。"; }
+                    catch(Exception) { warning+="\n部分小组件设置未能同步。"; }
                     try {
                         if(legacy) SyncStartup(RunKey,LegacySetting,previousExe,false);
                         SyncStartup(RunKey,StartupName,Path.Combine(dir,AppName),start);
-                    } catch(Exception) { message+="\n未能同步开机自启设置，请在 Windows 启动应用中检查。"; }
+                    } catch(Exception) { warning+="\n未能同步开机自启设置，请在 Windows 启动应用中检查。"; }
                 }));
-                if (status==3010) message+="\n请稍后重启 Windows 以完成操作。";
-                else if (!uninstall && launchAfter)
-                    message+="\n\n小组件已启动，可在任务栏右下角查看额度。";
-                MessageBox.Show(this,message,Text,MessageBoxButtons.OK,MessageBoxIcon.Information);
                 busy=false;
-                Close();
+                ShowCompletion(this,operation,clearSettings,launchAfter,status,warning);
             } catch(Exception ex) {
                 busy=false;
+                // A launch failure after the MSI commit must not offer to install twice.
+                if(committed) {
+                    ShowCompletion(this,operation,clearSettings,false,0,warning+"\n"+ex.Message);
+                    return;
+                }
                 cancel.Enabled=browse.Enabled=path.Enabled=startup.Enabled=launch.Enabled=true;
                 action.Enabled=canInstall;
                 remove.Enabled=installed;
                 desktop.Enabled=allowShortcut;
                 remove.Text="卸载";
                 action.Text=actionName;
-                MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                ShowResult(this,operation+"失败",ex.Message,()=>ExecuteChange(uninstall,clearSettings));
             }
         }
+
+#if PREVIEW
+        static void Snapshot(Form form,string name)
+        {
+            using(var bmp=new Bitmap(form.Width,form.Height)) {
+                form.DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));
+                bmp.Save("build\\"+name+".png",System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+#endif
 
         [STAThread]
         static int Main()
@@ -400,30 +397,38 @@ namespace ChatGPTQuotaSetup
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 #if PREVIEW
-                foreach(string state in new[]{null,"1.7.1",Release}) {
+                foreach(string state in new[]{null,"1.7.2",Release}) {
                     using (var f=new Setup(state,DefaultFolder(),Path.GetFullPath(@"build\preview-desktop"))) {
-                        f.CreateControl();
-                        foreach(Control child in f.Controls) {var handle=child.Handle;}
+                        f.Opacity=0;
+                        f.ShowInTaskbar=false;
+                        f.Show();
+                        string name=state==null ? "install" : state==Release ? "maintenance" : "upgrade";
+                        Snapshot(f,name);
+                        ShowResult(f,f.actionName+"失败",ErrorText(1618),delegate {});
+                        Snapshot(f,name+"-failed");
+                        ((Button)f.Controls["Result"].Controls["Back"]).PerformClick();
+                        ShowCompletion(f,f.actionName,false,true,0,"");
+                        Snapshot(f,name+"-done");
                         if(state==Release) {
                             CheckBox clear;
                             using(var dialog=UninstallDialog(out clear,false)) {
                                 if(!clear.Checked || dialog.CancelButton==null) throw new InvalidOperationException();
-                                // The secondary form needs a layout pass for its controls to render.
                                 dialog.Opacity=0;
+                                dialog.ShowInTaskbar=false;
                                 dialog.Show();
-                                foreach(Control child in dialog.Controls) {var handle=child.Handle;}
-                                using(var image=new Bitmap(dialog.Width,dialog.Height)) {
-                                    dialog.DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));
-                                    image.Save(@"build\uninstall.png",System.Drawing.Imaging.ImageFormat.Png);
-                                }
+                                Snapshot(dialog,"uninstall");
+                                ShowCompletion(dialog,"卸载",true,false,0,"",true);
+                                Snapshot(dialog,"uninstall-local");
                             }
                         }
-                        using(var bmp=new Bitmap(f.Width,f.Height)) {
-                            f.DrawToBitmap(bmp,new Rectangle(0,0,f.Width,f.Height));
-                            string name=state==null ? "install" : state==Release ? "maintenance" : "upgrade";
-                            bmp.Save("build\\"+name+".png",System.Drawing.Imaging.ImageFormat.Png);
-                        }
                     }
+                }
+                using(var f=new Setup(Release,DefaultFolder(),Path.GetFullPath(@"build\preview-desktop"))) {
+                    f.Opacity=0;
+                    f.ShowInTaskbar=false;
+                    f.Show();
+                    ShowCompletion(f,"卸载",true,false,0,"");
+                    Snapshot(f,"uninstall-done");
                 }
 #else
                 string version=InstalledVersion();

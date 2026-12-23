@@ -8,6 +8,9 @@ using System.IO;
 using System.Threading;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyProduct("ChatGPT Quota")]
+[assembly: System.Reflection.AssemblyVersion("1.7.3.0")]
+
 namespace ChatGPTQuotaSetup
 {
     internal sealed partial class Setup
@@ -17,7 +20,7 @@ namespace ChatGPTQuotaSetup
         const string Product = "{15657FE8-F8CB-4C4E-B55B-C8B6A622D1CF}";
         const string LegacyComponent = "{CE0DD975-BFCE-4889-BDC6-97E959EB290F}";
         const string AppComponent = "{401AFB17-18CD-4994-8F1F-FD7707907603}";
-        const string Release = "1.7.2";
+        static readonly string Release = typeof(Setup).Assembly.GetName().Version.ToString(3);
         const string DisplayName = "ChatGPT Quota";
         const string AppId = "ChatGPT-Quota";
         const string AppName = AppId+".exe";
@@ -88,7 +91,7 @@ namespace ChatGPTQuotaSetup
         internal sealed class DesktopLinks
         {
             readonly string current,previous,previousExe,localLink;
-            readonly bool ownsCurrent,ownsPrevious,otherConflict,legacy,localConflict;
+            readonly bool ownsCurrent,ownsPrevious,localConflict;
             internal readonly bool Conflict;
             internal bool Selected { get { return ownsCurrent || ownsPrevious; } }
 
@@ -100,7 +103,8 @@ namespace ChatGPTQuotaSetup
             internal DesktopLinks(string folder,string installedExe)
             {
                 previousExe=installedExe;
-                if(!String.IsNullOrEmpty(installedExe) && Path.GetFileName(installedExe)!=LegacyName) {
+                bool legacy=String.Equals(Path.GetFileName(installedExe),LegacyName,StringComparison.OrdinalIgnoreCase);
+                if(!String.IsNullOrEmpty(installedExe) && !legacy) {
                     localLink=Path.Combine(Path.GetDirectoryName(installedExe),"Uninstall.lnk");
                     localConflict=Occupied(localLink,TargetsWidget(localLink,installedExe,"--uninstall"));
                 }
@@ -108,27 +112,25 @@ namespace ChatGPTQuotaSetup
                 current=Path.Combine(folder,DisplayName+".lnk");
                 ownsCurrent=TargetsWidget(current,previousExe);
                 Conflict=Occupied(current,ownsCurrent);
-                if(installedExe==null) return;
-                // Each executable had only one previous shortcut name.
-                legacy=String.Equals(Path.GetFileName(installedExe),LegacyName,StringComparison.OrdinalIgnoreCase);
-                previous=Path.Combine(folder,legacy ? "CodexQuota.lnk" : "ChatGPT 额度.lnk");
-                ownsPrevious=TargetsWidget(previous,previousExe);
-                otherConflict=Occupied(previous,ownsPrevious);
+                if(legacy) {
+                    previous=Path.Combine(folder,"CodexQuota.lnk");
+                    ownsPrevious=TargetsWidget(previous,previousExe);
+                }
             }
 
             internal string Options(bool uninstall,bool selected)
             {
-                if(localConflict && !uninstall) throw new IOException("安装目录中的 Uninstall.lnk 已被占用，请移走该文件后重试。");
-                if(Conflict || (uninstall && (otherConflict || localConflict))) return KeepLink;
-                return " DESKTOPSHORTCUT="+(!uninstall && selected ? "1" : "0");
+                // On removal, let Finish verify targets instead of deleting by cached MSI names.
+                if(uninstall) return KeepLink;
+                if(localConflict) throw new IOException("安装目录中的 Uninstall.lnk 已被占用，请移走该文件后重试。");
+                return Conflict ? KeepLink : " DESKTOPSHORTCUT="+(selected ? "1" : "0");
             }
 
             // The previous target may be in a different folder. Never match by link name alone.
             internal void Finish(bool uninstall,bool selected)
             {
                 if(uninstall && localLink!=null && TargetsWidget(localLink,previousExe,"--uninstall")) File.Delete(localLink);
-                // A legacy target is retired. Keep a working link if its new name is occupied.
-                if(ownsPrevious && (legacy || uninstall || !Conflict) && TargetsWidget(previous,previousExe)) File.Delete(previous);
+                if(ownsPrevious && TargetsWidget(previous,previousExe)) File.Delete(previous);
                 if((uninstall || !selected) && ownsCurrent && TargetsWidget(current,previousExe)) File.Delete(current);
                 if(uninstall && localLink!=null) {
                     string dir=Path.GetDirectoryName(localLink);
@@ -168,7 +170,7 @@ namespace ChatGPTQuotaSetup
             var note=new Label {Text="不影响 ChatGPT 登录状态。",AutoSize=true,ForeColor=Color.FromArgb(86,99,112),
                 Font=new Font("Microsoft YaHei UI",9),Location=new Point(px(19),px(90))};
             var back=new Button {Text="取消",DialogResult=DialogResult.Cancel,TabIndex=0};
-            var confirm=new Button {Text="卸载",DialogResult=DialogResult.OK,TabIndex=2};
+            var confirm=new Button {Name="Confirm",Text="卸载",DialogResult=owned ? DialogResult.OK : DialogResult.None,TabIndex=2};
             clear.TabIndex=1;
             back.SetBounds(px(144),px(134),px(90),px(34));
             confirm.SetBounds(px(244),px(134),px(90),px(34));
@@ -186,6 +188,91 @@ namespace ChatGPTQuotaSetup
                 dialog.Location=new Point(area.Left+(area.Width-dialog.Width)/2,area.Top+(area.Height-dialog.Height)/2);
             };
             return dialog;
+        }
+
+        // Keep the window (and, on failure, the original controls and choices) in place.
+        static void ShowResult(Form host,string heading,string message,Action retry=null,bool warning=false,bool compact=false)
+        {
+            bool failed=retry!=null;
+            float scale=host.ClientSize.Width/(compact ? 356f : 484f);
+            Func<int,int> px=n=>(int)Math.Round(n*scale);
+            int top=compact ? 0 : px(94), edge=px(compact ? 22 : 26);
+            int width=host.ClientSize.Width, height=host.ClientSize.Height-top;
+            int footer=height-px(65), y=height-px(compact ? 54 : 50), w=px(compact ? 90 : 108);
+            var accent=Color.FromArgb(0,116,90);
+            var ink=failed ? Color.FromArgb(183,52,54) : warning ? Color.FromArgb(167,97,10) : accent;
+            var tint=failed ? Color.FromArgb(255,237,236) : warning ? Color.FromArgb(255,245,220) : Color.FromArgb(225,247,239);
+            var page=new Panel {Name="Result",BackColor=Color.White,Bounds=new Rectangle(0,top,width,height)};
+            page.Paint+=delegate(object sender,PaintEventArgs e) {
+                var g=e.Graphics;
+                using(var rule=new SolidBrush(Color.FromArgb(226,231,235)))
+                    g.FillRectangle(rule,edge,footer,width-2*edge,px(1));
+                float radius=px(compact ? 16 : 25);
+                g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.TranslateTransform(width/2f,px(compact ? 10 : 24)+radius);
+                g.ScaleTransform(radius/24,radius/24);
+                using(var fill=new SolidBrush(tint))
+                using(var pen=new Pen(ink,3.3f)) {
+                    g.FillEllipse(fill,-24,-24,48,48);
+                    pen.StartCap=pen.EndCap=System.Drawing.Drawing2D.LineCap.Round;
+                    pen.LineJoin=System.Drawing.Drawing2D.LineJoin.Round;
+                    if(failed || warning) {
+                        g.DrawLine(pen,0,-10,0,2);
+                        g.DrawLine(pen,0,9,0,9.5f);
+                    } else g.DrawLines(pen,new[]{new Point(-10,0),new Point(-3,7),new Point(11,-7)});
+                }
+            };
+            var title=new Label {Name="Heading",Text=heading,TextAlign=ContentAlignment.MiddleCenter,
+                Font=new Font("Microsoft YaHei UI",compact ? 12 : 15,FontStyle.Bold)};
+            title.SetBounds(edge,px(compact ? 45 : 82),width-2*edge,px(compact ? 25 : 32));
+            var detail=new Label {Name="Message",Text=message,UseMnemonic=false,AutoEllipsis=true,
+                TextAlign=ContentAlignment.TopCenter,ForeColor=Color.FromArgb(86,99,112),
+                Font=new Font("Microsoft YaHei UI",compact ? 9 : 10)};
+            int textY=px(compact ? 76 : 124);
+            detail.SetBounds(edge,textY,width-2*edge,footer-textY-px(3));
+            var primary=new Button {Name="Primary",Text=failed ? "重试" : "完成",Cursor=Cursors.Hand,
+                Font=new Font("Microsoft YaHei UI",10,FontStyle.Bold),BackColor=accent,ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+            primary.FlatAppearance.BorderColor=accent;
+            primary.SetBounds(width-edge-w,y,w,px(34));
+            page.Controls.AddRange(new Control[]{title,detail,primary});
+            var originalCancel=host.CancelButton;
+            host.SuspendLayout();
+            foreach(Control child in host.Controls) if(child.Top>=top) child.Hide();
+            if(failed) {
+                var back=new Button {Name="Back",Text="返回",FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand,
+                    Font=new Font("Microsoft YaHei UI",10),BackColor=Color.White};
+                back.FlatAppearance.BorderColor=Color.FromArgb(200,208,213);
+                back.SetBounds(primary.Left-px(compact ? 100 : 104),y,px(compact ? 90 : 94),px(34));
+                page.Controls.Add(back);
+                Action restore=delegate {
+                    host.SuspendLayout();
+                    host.CancelButton=originalCancel;
+                    page.Dispose();
+                    foreach(Control child in host.Controls) if(child.Top>=top) child.Show();
+                    host.ResumeLayout();
+                };
+                back.Click+=delegate { restore(); };
+                primary.Click+=delegate { restore(); retry(); };
+                host.CancelButton=back;
+                back.DialogResult=DialogResult.None;
+            } else {
+                primary.Click+=delegate {host.Close();};
+                host.AcceptButton=host.CancelButton=primary;
+            }
+            host.Controls.Add(page);
+            page.BringToFront();
+            host.ResumeLayout();
+            primary.Focus();
+        }
+
+        static void ShowCompletion(Form host,string operation,bool clear,bool launch,int status,string warning,bool compact=false)
+        {
+            if(!compact && operation=="卸载") host.Controls["VersionLine"].Text="任务栏额度小组件";
+            if(status==3010) warning+="\n请重启 Windows 以完成"+operation+"。";
+            string detail=operation=="卸载" ? (clear ? "小组件设置已清除。" : "小组件设置已保留。") :
+                launch ? "小组件已启动，可在任务栏右下角查看额度。" : "可从安装目录启动小组件。";
+            bool attention=!String.IsNullOrWhiteSpace(warning);
+            ShowResult(host,operation+"完成",attention ? warning.Trim() : detail,null,attention,compact);
         }
 
         static int WindowsInstaller(string arguments)
@@ -226,7 +313,7 @@ namespace ChatGPTQuotaSetup
             if(committed!=null) committed();
             if(status==0 && !uninstall && launchAfter) {
                 try { StartWidget(exe); }
-                catch(Exception) { throw new IOException("安装已完成，请手动启动 "+exe); }
+                catch(Exception) { throw new IOException("小组件未能启动，请从安装目录手动启动。"); }
             }
             return status;
         }
@@ -285,8 +372,7 @@ namespace ChatGPTQuotaSetup
             const string cleanup=@"$id=$env:ChatGPTQuotaUninstallId; if($id -cnotmatch '^[0-9a-f]{32}$'){exit 1};
                 $file=[IO.Path]::Combine([IO.Path]::GetTempPath(),('ChatGPTQuota-Uninstall-'+$id+'.exe'));
                 for($i=0; $i -lt 40; $i++){try{[IO.File]::Delete($file); exit 0}catch{Start-Sleep -Milliseconds 100}}
-                Add-Type -AssemblyName System.Windows.Forms
-                [Windows.Forms.MessageBox]::Show('未能清理卸载临时文件。'+[Environment]::NewLine+$file,'ChatGPT Quota')";
+                exit 1";
             var info=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),
                 "-NoLogo -NonInteractive -NoProfile -Command \""+cleanup+"\"") {
                 UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Environment.SystemDirectory
@@ -313,19 +399,38 @@ namespace ChatGPTQuotaSetup
                 using(var gate=new Mutex(true,SetupGate,out owner)) {
                     if(!owner) throw new IOException("安装程序已在运行。");
                     CheckBox clear;
-                    bool erase;
                     using(var dialog=UninstallDialog(out clear,false)) {
-                        if(dialog.ShowDialog()!=DialogResult.OK) return 0;
-                        erase=clear.Checked;
+                        var confirm=(Button)dialog.Controls["Confirm"];
+                        var cancel=(Button)dialog.CancelButton;
+                        bool running=false;
+                        dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e){if(running) e.Cancel=true;};
+                        confirm.Click+=async delegate {
+                            if(running) return;
+                            bool erase=clear.Checked;
+                            running=true;
+                            confirm.Enabled=cancel.Enabled=clear.Enabled=false;
+                            confirm.Text="卸载中…";
+                            string warning="";
+                            try {
+                                int status=await System.Threading.Tasks.Task.Run(delegate {
+                                    if(InstalledVersion()!=Release || !String.Equals(dir,InstalledFolder(false),StringComparison.OrdinalIgnoreCase))
+                                        throw new IOException("已安装的版本有变化，请重新打开卸载程序。");
+                                    var links=new DesktopLinks(DesktopFolder(exe),exe);
+                                    int result=ApplyChange(dir,exe,true,false,()=>RemoveProduct(links.Options(true,false)));
+                                    warning=FinishRemoval(links,exe,false,erase);
+                                    return result;
+                                });
+                                running=false;
+                                ShowCompletion(dialog,"卸载",erase,false,status,warning,true);
+                            } catch(Exception error) {
+                                running=false;
+                                confirm.Enabled=cancel.Enabled=clear.Enabled=true;
+                                confirm.Text="卸载";
+                                ShowResult(dialog,"卸载失败",error.Message,confirm.PerformClick,false,true);
+                            }
+                        };
+                        dialog.ShowDialog();
                     }
-                    if(InstalledVersion()!=Release || !String.Equals(dir,InstalledFolder(false),StringComparison.OrdinalIgnoreCase))
-                        throw new IOException("已安装的版本有变化，请重新打开卸载程序。");
-                    var links=new DesktopLinks(DesktopFolder(exe),exe);
-                    int status=ApplyChange(dir,exe,true,false,()=>RemoveProduct(links.Options(true,false)));
-                    string warning=FinishRemoval(links,exe,false,erase);
-                    if(status==3010) warning+="\n请稍后重启 Windows 以完成卸载。";
-                    if(warning.Length!=0) MessageBox.Show(DisplayName+" 已卸载。"+warning,DisplayName,
-                        MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     return 0;
                 }
             } catch(Exception e) {
@@ -334,7 +439,7 @@ namespace ChatGPTQuotaSetup
             } finally {
                 if(worker) {
                     try { RemoveWorker(); }
-                    catch(Exception) { MessageBox.Show("未能清理卸载临时文件。\n"+Application.ExecutablePath,DisplayName); }
+                    catch(Exception) { System.Diagnostics.Trace.WriteLine("未能清理卸载临时文件。"); }
                 }
             }
         }
@@ -351,20 +456,15 @@ namespace ChatGPTQuotaSetup
                         if(p.HasExited || p.SessionId!=session ||
                            !String.Equals(p.MainModule.FileName,exe,StringComparison.OrdinalIgnoreCase)) continue;
                         EventWaitHandle signal;
-                        var channel=Path.GetFileName(exe)==LegacyName ? @"Local\CodexQuota.Exit." : @"Local\ChatGPTQuota.Exit.";
+                        var channel=String.Equals(Path.GetFileName(exe),LegacyName,StringComparison.OrdinalIgnoreCase)
+                            ? @"Local\CodexQuota.Exit." : @"Local\ChatGPTQuota.Exit.";
                         if (EventWaitHandle.TryOpenExisting(channel+p.Id,out signal)) {
                             using(signal) signal.Set();
                             if (!p.WaitForExit(35000)) throw new IOException("小组件未能及时退出，本次操作已停止。");
-                        } else if(!String.Equals(Path.GetFileName(exe),LegacyName,StringComparison.OrdinalIgnoreCase)) {
+                        } else {
                             // A second launcher may still be exiting. Never terminate it by force.
                             if(!p.WaitForExit(3000)) throw new IOException("请退出小组件后重试。");
                             continue;
-                        } else {
-                            // Legacy versions have no control channel or visible main window.
-                            if (!p.HasExited && (!p.CloseMainWindow() || !p.WaitForExit(1500))) {
-                                if (!p.HasExited) p.Kill();
-                                if (!p.WaitForExit(5000)) throw new IOException("旧版小组件未能退出。");
-                            }
                         }
                         stopped=true;
                     } catch(InvalidOperationException) { if (!p.HasExited) throw; }

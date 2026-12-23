@@ -5,7 +5,7 @@ try {
     $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $client=New-Object -ComObject WindowsInstaller.Installer
     $testId='{62F901B6-71BC-48B3-A7B8-BEC3A94732F3}'
-    # Give each run private test keys, including the older 1.6 shortcut fixture.
+    # Give each run private test keys.
     $runId=[Guid]::NewGuid().ToString('N')
     $settings='Software\ChatGPTQuotaPackageTest'+$runId
     $oldSettings='Software\CodexQuotaPackageTest'+$runId
@@ -27,7 +27,18 @@ try {
     $oldDir=Join-Path $fixture 'old'
     [void][IO.Directory]::CreateDirectory($oldDir)
     $oldMsi=Join-Path $oldDir 'TestOnly.msi'
-    Set-Content -LiteralPath $source -Encoding UTF8 -Value 'class Legacy {static void Main(){System.Threading.Thread.Sleep(90000);}}'
+    Set-Content -LiteralPath $source -Encoding UTF8 -Value @'
+using System.Diagnostics;
+using System.Threading;
+class Legacy {
+    static void Main(string[] args) {
+        using(var self=Process.GetCurrentProcess())
+        using(var stop=new EventWaitHandle(false,EventResetMode.AutoReset,
+                  args.Length==0 ? @"Local\CodexQuota.Exit."+self.Id : args[0]))
+            stop.WaitOne(90000);
+    }
+}
+'@
     & $compiler /target:winexe "/out:$legacyExe" @compilerArgs $source
     if ($LASTEXITCODE) { throw 'Legacy build failed' }
     $legacyPkg=$pkg -replace "'ProductVersion' '[0-9.]+'","'ProductVersion' '1.5.1'"
@@ -52,63 +63,72 @@ try {
     $maintenance=(Get-Content -Raw -Encoding UTF8 -LiteralPath .\Maintenance.cs).Replace('{15657FE8-F8CB-4C4E-B55B-C8B6A622D1CF}',$testId).Replace('{401AFB17-18CD-4994-8F1F-FD7707907603}','{A1DF5EDB-2AE8-4753-96A6-C214B4FF405A}').Replace('Local\ChatGPTQuota.Setup','Local\ChatGPTQuota.UpdateTest.Setup').Replace('Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)','Path.GetDirectoryName(exe)')
     $maintenance=$maintenance.Replace('Software\Microsoft\Windows\CurrentVersion\Run',$settings).Replace('const string StartupName = "ChatGPT-Quota";','const string StartupName = "ChatGPTQuotaTrayPackageTest";').Replace('Software\ChatGPT-Quota',$settings).Replace('@"Software\"+LegacySetting','@"'+$oldSettings+'"')
     if($maintenance.Contains('\CurrentVersion\Run') -or $maintenance.Contains('Software\ChatGPT-Quota') -or !$maintenance.Contains($oldSettings) -or !$maintenance.Contains('ChatGPTQuotaTrayPackageTest')) {throw 'Maintenance registry isolation failed'}
-    $click=@"
+    $click=@'
                         dialog.Opacity=0;
                         dialog.ShowInTaskbar=false;
+                        string choice=Environment.GetEnvironmentVariable("QUOTA_TEST_CHOICE");
+                        string receipt=Environment.GetEnvironmentVariable("QUOTA_TEST_RECEIPT");
+                        int attempts=0;
+                        var originalSize=dialog.ClientSize;
+                        dialog.ControlAdded+=delegate(object sender,ControlEventArgs args) {
+                            if(args.Control.Name!="Result") return;
+                            dialog.BeginInvoke((Action)delegate {
+                                var page=args.Control;
+                                var primary=(Button)page.Controls["Primary"];
+                                bool failed=choice=="fail";
+                                if(dialog.ClientSize!=originalSize || !page.Visible ||
+                                   page.Controls["Heading"].Text!=(failed ? "卸载失败" : "卸载完成") ||
+                                   primary.Text!=(failed ? "重试" : "完成")) Environment.Exit(11);
+                                if(failed && ++attempts==1) {primary.PerformClick();return;}
+                                if(failed) {
+                                    ((Button)page.Controls["Back"]).PerformClick();
+                                    if(!confirm.Visible || !confirm.Enabled || !clear.Checked) Environment.Exit(12);
+                                    cancel.PerformClick();
+                                } else {
+                                    if(page.Controls["Message"].Text!=(choice=="keep" ? "小组件设置已保留。" : "小组件设置已清除。"))
+                                        Environment.Exit(13);
+                                    primary.PerformClick();
+                                }
+                                File.WriteAllText(receipt+".result",choice);
+                            });
+                        };
                         dialog.Shown+=delegate {
-                            string choice=Environment.GetEnvironmentVariable("QUOTA_TEST_CHOICE");
                             if(!clear.Checked || dialog.CancelButton==null) Environment.Exit(10);
-                            string receipt=Environment.GetEnvironmentVariable("QUOTA_TEST_RECEIPT");
                             File.WriteAllText(receipt+".tmp",Application.ExecutablePath);
                             File.Move(receipt+".tmp",receipt);
                             if(choice=="keep") clear.Checked=false;
                             if(choice!="keep" && choice!="remove" && choice!="fail") { ((Button)dialog.CancelButton).PerformClick(); return; }
-                            foreach(Control c in dialog.Controls)
-                                if(c is Button && ((Button)c).DialogResult==DialogResult.OK) { ((Button)c).PerformClick(); return; }
+                            confirm.PerformClick();
                         };
-                        if(dialog.ShowDialog()!=DialogResult.OK) return 0;
-"@
-    $maintenance=$maintenance.Replace('if(dialog.ShowDialog()!=DialogResult.OK) return 0;',$click).Replace('MessageBox.Show(e.Message,DisplayName,MessageBoxButtons.OK,MessageBoxIcon.Warning);','Console.Error.WriteLine(e.Message);')
+                        dialog.ShowDialog();
+'@
+    $maintenance=$maintenance.Replace('dialog.ShowDialog();',$click).Replace('MessageBox.Show(e.Message,DisplayName,MessageBoxButtons.OK,MessageBoxIcon.Warning);','Console.Error.WriteLine(e.Message);')
     $maintenance=$maintenance.Replace('()=>RemoveProduct(links.Options(true,false))','()=>Environment.GetEnvironmentVariable("QUOTA_TEST_CHOICE")=="fail" ? 1603 : RemoveProduct(links.Options(true,false))')
     if (!$maintenance.Contains(' ? 1603 : RemoveProduct') -or !$maintenance.Contains($testId) -or !$maintenance.Contains('QUOTA_TEST_CHOICE') -or $maintenance.Contains('15657FE8') -or $maintenance.Contains('SpecialFolder.DesktopDirectory')) {throw 'Wrong uninstall fixture'}
     Set-Content -LiteralPath $uiSource -Encoding UTF8 -Value $maintenance
     & $compiler /target:winexe /win32icon:build\widget.ico "/out:$exe" @compilerArgs $source $uiSource /define:NO_UPDATE_CHECK,TRAY Quota.cs Display.cs SetupArt.cs Updates.cs
     if ($LASTEXITCODE) { throw 'Tray build failed' }
-    # Model 1.6 with the same product and executable, and the earlier shortcut name.
-    $previewPkg=$pkg -replace "'ProductVersion' '[0-9.]+'","'ProductVersion' '1.6.0'"
-    $previewPkg=$previewPkg.Replace('CHATGP~1|ChatGPT Quota','CHATGP~1|ChatGPT 额度')
-    if ($previewPkg -ceq $pkg -or !$previewPkg.Contains($settings)) {throw 'Preview shortcut fixture missing'}
-    $previewDir=Join-Path $fixture 'preview'
-    [void][IO.Directory]::CreateDirectory($previewDir)
-    $previewMsi=Join-Path $previewDir 'TestOnly.msi'
-    Set-Content -LiteralPath $testPackage -Encoding UTF8 -Value $previewPkg
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPackage -TestPackage -TestPreviousLayout
-    if ($LASTEXITCODE) { throw 'Preview MSI failed' }
-    Copy-Item -LiteralPath $msi -Destination $previewMsi -Force
-    $previousDir=Join-Path $fixture 'previous'
-    [void][IO.Directory]::CreateDirectory($previousDir)
-    $previousMsi=Join-Path $previousDir 'TestOnly.msi'
-    $previousPkg=$pkg -replace "'ProductVersion' '[0-9.]+'","'ProductVersion' '1.7.0'"
-    Set-Content -LiteralPath $testPackage -Encoding UTF8 -Value $previousPkg
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPackage -TestPackage -TestPreviousLayout
-    if ($LASTEXITCODE) { throw 'Previous MSI failed' }
-    Copy-Item -LiteralPath $msi -Destination $previousMsi -Force
     # v1.7.1 introduced the Uninstall link and the per-user Apps entry.
-    $priorDir=Join-Path $fixture 'prior'
-    [void][IO.Directory]::CreateDirectory($priorDir)
-    $priorMsi=Join-Path $priorDir 'TestOnly.msi'
-    $priorPkg=$pkg -replace "'ProductVersion' '[0-9.]+'","'ProductVersion' '1.7.1'"
-    Set-Content -LiteralPath $testPackage -Encoding UTF8 -Value $priorPkg
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPackage -TestPackage
-    if ($LASTEXITCODE) { throw 'v1.7.1 MSI failed' }
-    Copy-Item -LiteralPath $msi -Destination $priorMsi -Force
+    $previous=@{}
+    foreach ($version in '1.6.0','1.7.0','1.7.2') {
+        $versionDir=Join-Path $fixture $version
+        [void][IO.Directory]::CreateDirectory($versionDir)
+        $previous[$version]=Join-Path $versionDir 'TestOnly.msi'
+        $priorPkg=$pkg -replace "'ProductVersion' '[0-9.]+'","'ProductVersion' '$version'"
+        if (!$priorPkg.Contains("'ProductVersion' '$version'")) { throw "Failed to set version $version" }
+        Set-Content -LiteralPath $testPackage -Encoding UTF8 -Value $priorPkg
+        $options=if([version]$version -lt [version]'1.7.1') { '-TestPreviousLayout' }
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPackage -TestPackage $options
+        if ($LASTEXITCODE) { throw "v$version MSI failed" }
+        Copy-Item -LiteralPath $msi -Destination $previous[$version] -Force
+    }
     Set-Content -LiteralPath $testPackage -Encoding UTF8 -Value $pkg
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPackage -TestPackage
     if ($LASTEXITCODE) { throw 'New MSI failed' }
     $check=Join-Path $fixture 'UpdateTests.exe'
     & $compiler /target:exe "/out:$check" /main:ChatGPTQuotaSetup.UpdateTests @compilerArgs Setup.cs Maintenance.cs SetupArt.cs ..\tests\UpdateTests.cs
     if ($LASTEXITCODE) { throw 'Test harness failed' }
-    & $check $oldMsi $msi $runId $previewMsi $previousMsi $priorMsi
+    & $check $oldMsi $msi $runId $previous['1.6.0'] $previous['1.7.0'] $previous['1.7.2']
     if ($LASTEXITCODE) { throw 'Update test failed' }
     if ((Test-Path -LiteralPath "HKCU:\$settings") -or (Test-Path -LiteralPath "HKCU:\$oldSettings")) { throw 'Test registry cleanup failed' }
 } finally { Pop-Location }

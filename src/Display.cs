@@ -4,6 +4,8 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -55,6 +57,7 @@ namespace ChatGPTQuota
         Data data;
         bool visible,registered;
         public event Action LeftClick;
+        public event EventHandler Registered;
         public ContextMenuStrip ContextMenuStrip { get; set; }
         internal Point PopupAnchor { get; private set; }
 
@@ -93,14 +96,16 @@ namespace ChatGPTQuota
             if(registered && Shell_NotifyIconW(Modify,ref data)) return;
             data.Flags=MessageFlag|IconFlag|TipFlag;
             registered=Shell_NotifyIconW(Add,ref data) || Shell_NotifyIconW(Modify,ref data);
+            if(registered && Registered!=null) Registered(this,EventArgs.Empty);
         }
 
-        Point IconCenter(Point click)
+        internal Rectangle Bounds()
         {
+            if(!registered) return Rectangle.Empty;
             var id=new IconIdentifier { Size=Marshal.SizeOf(typeof(IconIdentifier)),Window=data.Window,Id=data.Id };
             IconRect r;
-            if(Shell_NotifyIconGetRect(ref id,out r)!=0 || r.Right<=r.Left || r.Bottom<=r.Top) return click;
-            return new Point(r.Left+(r.Right-r.Left)/2,r.Top+(r.Bottom-r.Top)/2);
+            if(Shell_NotifyIconGetRect(ref id,out r)!=0 || r.Right<=r.Left || r.Bottom<=r.Top) return Rectangle.Empty;
+            return Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
         }
 
         protected override void WndProc(ref Message m)
@@ -109,7 +114,8 @@ namespace ChatGPTQuota
                 if(!visible || m.WParam!=(IntPtr)data.Id || (m.LParam!=(IntPtr)LeftUp && m.LParam!=(IntPtr)RightUp)) return;
                 // Capture before opening the menu. Async completions must not follow the pointer.
                 Point click=Cursor.Position;
-                PopupAnchor=IconCenter(click);
+                Rectangle r=Bounds();
+                PopupAnchor=r.IsEmpty ? click : new Point(r.Left+r.Width/2,r.Top+r.Height/2);
                 if(m.LParam==(IntPtr)LeftUp && LeftClick!=null) LeftClick();
                 if(m.LParam==(IntPtr)RightUp && ContextMenuStrip!=null) {
                     SetForegroundWindow(Handle);
@@ -132,6 +138,115 @@ namespace ChatGPTQuota
         }
     }
 
+    internal enum TrayPalette { Dark, DarkGray, MediumGray, LightGray, Light }
+
+    // Sample just nine pixels next to the digits, even on transparent taskbars.
+    internal static class TrayBackground
+    {
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window,uint flags);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+        static extern int GetClassName(IntPtr window,StringBuilder name,int capacity);
+
+        // Schedule by local wall time. A late wake-up consumes all missed slots at once.
+        internal static DateTime NextSample(DateTime local)
+        {
+            if(local.Hour<11) return local.Date.AddHours(11);
+            if(local.Hour<19) return local.Date.AddHours(19);
+            return local.Date.AddDays(1).AddHours(11);
+        }
+
+        internal static Rectangle Strip(Rectangle bounds,int pixels)
+        {
+            if(bounds.Width<12 || bounds.Height<12 || bounds.Width>256 || bounds.Height>256)
+                return Rectangle.Empty;
+            // A padded slot lets us measure the wallpaper at the height of the strokes.
+            int inset=(bounds.Width-pixels)/2;
+            if(inset>=4 && pixels>=12)
+                return new Rectangle(bounds.Left+inset-2,bounds.Top+(bounds.Height-9)/2,1,9);
+            // Tight icon bounds: stay above the digits and clear of the top-right dot.
+            return new Rectangle(bounds.Left+(bounds.Width-9)/3,
+                bounds.Top+Math.Max(0,(bounds.Height-pixels)/2-1),9,1);
+        }
+
+        internal static double Read(Rectangle bounds,int pixels,out bool onTaskbar)
+        {
+            onTaskbar=false;
+            var strip=Strip(bounds,pixels);
+            if(strip.IsEmpty) return -1;
+            try {
+                if(bounds.Contains(Cursor.Position)) return -1;
+                // Skip hidden, covered and locked desktops even if Explorer returns an old rect.
+                var center=new Point(strip.X+strip.Width/2,strip.Y+strip.Height/2);
+                var host=GetAncestor(WindowFromPoint(center),2); // GA_ROOT
+                if(host==IntPtr.Zero) return -1;
+                var name=new StringBuilder(64);
+                GetClassName(host,name,name.Capacity);
+                switch(name.ToString()) {
+                    case "Shell_TrayWnd": case "Shell_SecondaryTrayWnd": onTaskbar=true; break;
+                    case "NotifyIconOverflowWindow": case "TopLevelWindowForOverflowXamlIsland": break;
+                    default: return -1;
+                }
+                using(var sample=new Bitmap(strip.Width,strip.Height,System.Drawing.Imaging.PixelFormat.Format32bppRgb)) {
+                    using(var g=Graphics.FromImage(sample))
+                        g.CopyFromScreen(strip.Location,Point.Empty,strip.Size);
+                    return Median(sample);
+                }
+            } catch(ExternalException) { return -1; }
+              catch(ArgumentException) { return -1; }
+              catch(System.Security.SecurityException) { return -1; }
+        }
+
+        internal static double Median(Bitmap sample)
+        {
+            int width=sample.Width;
+            var samples=new double[width*sample.Height];
+            for(int i=0;i<samples.Length;i++) samples[i]=Luminance(sample.GetPixel(i%width,i/width));
+            Array.Sort(samples);
+            return samples[samples.Length/2];
+        }
+
+        static double Linear(byte channel)
+        {
+            double s=channel/255.0;
+            return s<=0.04045 ? s/12.92 : Math.Pow((s+0.055)/1.055,2.4);
+        }
+
+        internal static double Luminance(Color c)
+        {
+            return .2126*Linear(c.R)+.7152*Linear(c.G)+.0722*Linear(c.B);
+        }
+
+        // Wider thresholds after the first sample prevent flicker on textured backgrounds.
+        static readonly double[] initial = { .050, .140, .189, .80 };
+        static readonly double[] rising  = { .055, .146, .193, .81 };
+        static readonly double[] falling = { .045, .134, .185, .79 };
+
+        internal static TrayPalette Choose(double background,TrayPalette? previous=null)
+        {
+            var upper=previous.HasValue ? rising : initial;
+            int index=(int)previous.GetValueOrDefault();
+            while(index<upper.Length && background>=upper[index]) index++;
+            while(index>0 && background<falling[index-1]) index--;
+            return (TrayPalette)index;
+        }
+
+        // Rows follow TrayPalette. Columns: 50–100%, 20–49%, 0–19%, stale/unavailable.
+        static readonly int[,] colors = {
+            { 0x7AD6B2, 0xFFCA64, 0xFF857F, 0xB5BFCD },
+            { 0x89DEB9, 0xEBCF84, 0xF6B2A9, 0xD2D9E2 },
+            { 0x96DFBE, 0xEBCF84, 0xF7C4C8, 0xD2D9E2 },
+            { 0x08382B, 0x4E2606, 0x650919, 0x252A33 },
+            { 0x17654E, 0xB37700, 0xB01D20, 0x535B68 }
+        };
+
+        internal static Color Ink(int level,TrayPalette palette)
+        {
+            int column=level<0 ? 3 : level<20 ? 2 : level<50 ? 1 : 0;
+            return Color.FromArgb(unchecked((int)0xff000000) | colors[(int)palette,column]);
+        }
+    }
+
     internal static class Art
     {
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int key, ref int value, int size);
@@ -144,10 +259,7 @@ namespace ChatGPTQuota
         // Share the same thresholds between the taskbar, percentages and bars.
         public static Color Level(int n, bool light)
         {
-            if (n < 0) return light ? Color.FromArgb(83,91,104) : Color.FromArgb(181,191,205);
-            if (n < 20) return light ? Color.FromArgb(176,29,32) : Color.FromArgb(255,133,127);
-            if (n < 50) return light ? Color.FromArgb(179,119,0) : Color.FromArgb(255,202,100);
-            return light ? Color.FromArgb(23,101,78) : Color.FromArgb(122,214,178);
+            return TrayBackground.Ink(n,light ? TrayPalette.Light : TrayPalette.Dark);
         }
 
         public static void Box(Graphics g, Color color, float x, float y, float w, float h, float r)
@@ -175,10 +287,10 @@ namespace ChatGPTQuota
 
         // Rasterize with the font's native hinting. Move the result only by whole
         // pixels; a fractional offset or resampling makes tiny strokes fuzzy.
-        public static Bitmap Tile(int n, int size, bool light=false, bool updateDot=false, bool stale=false)
+        public static Bitmap Tile(int n, int size, bool light=false, bool updateDot=false, Color? ink=null)
         {
             var result=new Bitmap(size,size,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            Color color=Level(stale ? -1 : n,light);
+            Color color=ink ?? Level(n,light);
             string label=n<0 ? "–" : n.ToString(System.Globalization.CultureInfo.InvariantCulture);
             int em=n==100 ? size : (int)Math.Round(size*.90,MidpointRounding.AwayFromZero);
             using (var mask=new Bitmap(size*2,size*2))
@@ -240,10 +352,10 @@ namespace ChatGPTQuota
             return result;
         }
 
-        public static Icon TrayIcon(int n, bool light, int size, bool updateDot=false, bool stale=false)
+        public static Icon TrayIcon(int n, bool light, int size, bool updateDot=false, Color? ink=null)
         {
             // Store straight alpha in an ICO. Bitmap.GetHicon can darken translucent edges.
-            using (var bmp = Tile(n,size,light,updateDot,stale))
+            using (var bmp = Tile(n,size,light,updateDot,ink))
             using (var stream = new MemoryStream())
             using (var ico = new BinaryWriter(stream)) {
                 int maskBytes = ((size+31)/32)*4*size;
@@ -267,14 +379,145 @@ namespace ChatGPTQuota
         }
     }
 
-    // Keep the standard menu's hit testing and keyboard handling.
+    internal sealed class TrayContextMenu : ContextMenuStrip
+    {
+        bool versionDown;
+        Task pendingHide;
+
+        protected override void OnItemAdded(ToolStripItemEventArgs e)
+        {
+            base.OnItemAdded(e);
+            var parent=e.Item as ToolStripMenuItem;
+            if(parent==null || !parent.HasDropDownItems) return;
+            var sub=parent.DropDown;
+            sub.MouseEnter+=delegate { pendingHide=null; };
+            sub.MouseLeave+=delegate {
+                // The parent window can receive MouseMove before the child gets MouseLeave.
+                if(sub.Visible && !Bounds.Contains(MousePosition)) LeaveRows();
+            };
+            sub.PreviewKeyDown+=delegate { pendingHide=null; };
+            sub.Closed+=delegate { pendingHide=null; };
+        }
+
+        protected override void OnPreviewKeyDown(PreviewKeyDownEventArgs e)
+        {
+            pendingHide=null;
+            base.OnPreviewKeyDown(e);
+        }
+
+        internal void LeaveRows()
+        {
+            ToolStripMenuItem open=null;
+            bool stale=false;
+            foreach(ToolStripItem row in Items) {
+                var item=row as ToolStripMenuItem;
+                if(item==null) continue;
+                if(item.Pressed && item.HasDropDownItems) open=item;
+                else if(item.Selected) stale=true;
+            }
+            // During a submenu transition WinForms reselects the command just left.
+            // Clear the actual selection so Enter cannot invoke a stale command.
+            if(stale) base.OnLostFocus(EventArgs.Empty);
+            if(open!=null && pendingHide==null && Visible) HideAfterCrossing(open);
+        }
+
+        async void HideAfterCrossing(ToolStripMenuItem open)
+        {
+            // Allow crossing the gap in either direction, without polling the pointer.
+            var delay=pendingHide=Task.Delay(200);
+            await delay;
+            if(pendingHide!=delay) return;
+            pendingHide=null;
+            if(IsDisposed || !Visible || open.IsDisposed || !open.Pressed) return;
+            var point=MousePosition;
+            if(open.DropDown.Bounds.Contains(point) || open.Bounds.Contains(PointToClient(point))) return;
+            open.HideDropDown();
+            if(open.Selected) base.OnLostFocus(EventArgs.Empty);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            LeaveRows();
+        }
+
+        // The version shares a row with Exit but is never a mouse target.
+        internal bool OverVersion(Point point)
+        {
+            var exit=GetItemAt(point) as ExitMenuItem;
+            return exit!=null && point.X>=exit.Bounds.Left+exit.ExitWidth;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            var row=GetItemAt(e.Location);
+            if(row is ExitMenuItem && OverVersion(e.Location)) { OnMouseLeave(EventArgs.Empty); return; }
+            base.OnMouseMove(e);
+            if(row!=null && row.CanSelect && row.Enabled) pendingHide=null;
+            else LeaveRows();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            versionDown=OverVersion(e.Location);
+            if(!versionDown) { base.OnMouseDown(e); return; }
+            // A keyboard selection may have changed while the pointer was stationary.
+            base.OnMouseMove(e);
+            OnMouseLeave(EventArgs.Empty);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            bool ignore=versionDown || OverVersion(e.Location);
+            versionDown=false;
+            // Release any pressed item without dispatching a click, including after a drag.
+            base.OnMouseUp(ignore ? new MouseEventArgs(e.Button,e.Clicks,-1,-1,e.Delta) : e);
+        }
+    }
+
+    internal sealed class ExitMenuItem : ToolStripMenuItem
+    {
+        internal readonly string VersionText="v"+Updates.Current.ToString(3);
+        internal Font VersionFont {get;private set;}
+        internal int ExitWidth {get;private set;}
+
+        internal ExitMenuItem() : base("退出")
+        {
+            AccessibleDescription="当前版本 "+VersionText;
+        }
+
+        internal int Measure(Font font,int inset)
+        {
+            if(VersionFont!=null) VersionFont.Dispose();
+            VersionFont=new Font(font.FontFamily,font.SizeInPoints*.875f,GraphicsUnit.Point);
+            ExitWidth=TrayMenu.TextWidth(Text,font)+2*inset;
+            return ExitWidth+TrayMenu.TextWidth(VersionText,VersionFont)+inset*3/2;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if(disposing && VersionFont!=null) VersionFont.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
     internal sealed class TrayMenu : ToolStripRenderer
     {
-        internal const float FontSize=10f;
+        internal const float FontSize=9.5f;
         const int Gap=4;
         [DllImport("user32.dll")]
         static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
-        Color background,foreground,hover,line,highlightText;
+        const TextFormatFlags TextFlags=TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|
+            TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
+        Color background,foreground,hover,line,highlightText,secondary;
+        int inset;
+
+        internal static int TextWidth(string text,Font font)
+        {
+            // The framework overload without a device context ignores NoPadding.
+            using(var g=Graphics.FromHwnd(IntPtr.Zero))
+                return TextRenderer.MeasureText(g,text,font,Size.Empty,TextFlags).Width;
+        }
 
         internal void SetTheme(bool light)
         {
@@ -284,20 +527,38 @@ namespace ChatGPTQuota
             hover=contrast ? SystemColors.Highlight : light ? Color.FromArgb(233,233,233) : Color.FromArgb(65,65,65);
             line=contrast ? SystemColors.MenuText : light ? Color.Gainsboro : Color.FromArgb(66,66,66);
             highlightText=contrast ? SystemColors.HighlightText : foreground;
+            secondary=contrast ? SystemColors.MenuText : light ? Color.FromArgb(110,115,122) : Color.FromArgb(175,179,186);
         }
 
-        internal void Apply(ToolStripDropDownMenu menu,Font font)
+        internal void Apply(ToolStripDropDownMenu menu,Font font,bool compact=false)
         {
-            menu.Font=font;
+            var textFont=compact ? new Font(font.FontFamily,font.SizeInPoints*9f/FontSize,GraphicsUnit.Point) : font;
+            menu.Font=textFont;
+            if(compact) menu.Disposed+=delegate { textFont.Dispose(); };
             menu.ShowImageMargin=false;
-            menu.ShowCheckMargin=true;
+            menu.ShowCheckMargin=false;
             menu.Renderer=this;
-            int pad=(int)Math.Round(font.Height*.22);
+            inset=TextWidth("额",font);
+            // WinForms rounds its preferred row height to even pixels. Size each row
+            // from the scaled font instead, keeping two extra pixels on each edge.
+            int pad=(int)Math.Round(font.Height*.225);
+            int height=font.Height+2*(pad+2)-(compact ? 1 : 0);
+            int gutter=compact ? 7*inset/2 : 4*inset;
             menu.ItemAdded+=delegate(object sender,ToolStripItemEventArgs e) {
                 var item=e.Item as ToolStripMenuItem;
                 if(item==null) return;
                 item.Padding=new Padding(0,pad,0,pad);
-                if(menu is ContextMenuStrip) item.ShowShortcutKeys=false;
+                item.ShowShortcutKeys=false;
+                var exit=item as ExitMenuItem;
+                int width=exit==null ? TextWidth(item.Text,textFont)+gutter : exit.Measure(textFont,inset);
+                // Painting and hit testing must use the same full width.
+                item.AutoSize=false;
+                if(width>menu.MinimumSize.Width) {
+                    menu.MinimumSize=new Size(width,0);
+                    foreach(ToolStripItem row in menu.Items)
+                        if(row is ToolStripMenuItem) row.Width=width;
+                }
+                item.Size=new Size(menu.MinimumSize.Width,height);
             };
             if(!(menu is ContextMenuStrip)) menu.Opened+=delegate { PositionSubmenu(menu); };
             menu.HandleCreated+=delegate { Art.RoundWindow(menu.Handle); };
@@ -352,35 +613,47 @@ namespace ChatGPTQuota
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
         {
             if(e.Item.Selected && e.Item.Enabled) {
+                var exit=e.Item as ExitMenuItem;
+                int width=exit==null ? e.Item.Width : exit.ExitWidth;
+                float pad=inset*.23f;
                 e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-                Art.Box(e.Graphics,hover,4,1,e.Item.Width-8,e.Item.Height-2,5);
+                Art.Box(e.Graphics,hover,pad,1,width-2*pad,e.Item.Height-2,pad*1.35f);
             }
         }
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
             var color=!e.Item.Enabled ? SystemColors.GrayText : e.Item.Selected ? highlightText : foreground;
-            var rect=new Rectangle(e.TextRectangle.X,0,e.TextRectangle.Width,e.Item.Height);
-            TextRenderer.DrawText(e.Graphics,e.Text,e.TextFont,rect,color,
-                TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+            var rect=new Rectangle(inset,0,e.Item.Width-2*inset,e.Item.Height);
+            TextRenderer.DrawText(e.Graphics,e.Text,e.TextFont,rect,color,TextFlags);
+            var exit=e.Item as ExitMenuItem;
+            if(exit!=null) {
+                TextRenderer.DrawText(e.Graphics,exit.VersionText,exit.VersionFont,rect,secondary,TextFlags|TextFormatFlags.Right);
+            } else if(e.Item is ToolStripMenuItem && ((ToolStripMenuItem)e.Item).Checked) {
+                DrawMark(e.Graphics,e.Item,color,false);
+            }
         }
         protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
         {
-            e.ArrowColor=e.Item.Selected ? highlightText : foreground;
-            if(e.Item.Owner.DefaultDropDownDirection==ToolStripDropDownDirection.Left)
-                e.Direction=ArrowDirection.Left;
-            base.OnRenderArrow(e);
+            DrawMark(e.Graphics,e.Item,e.Item.Selected ? highlightText : foreground,true);
         }
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
         {
             int mid=e.Item.Height/2;
-            using(var pen=new Pen(line)) e.Graphics.DrawLine(pen,1,mid,e.Item.Width-2,mid);
+            using(var pen=new Pen(line)) e.Graphics.DrawLine(pen,inset/2,mid,e.Item.Width-inset/2,mid);
         }
-        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+
+        void DrawMark(Graphics g,ToolStripItem item,Color color,bool arrow)
         {
-            float u=e.Item.Height/40f,x=e.ImageRectangle.Left+e.ImageRectangle.Width/2f+4*u,y=e.Item.Height/2f;
-            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-            using(var pen=new Pen(e.Item.Selected ? highlightText : foreground,Math.Max(1.5f,2*u)))
-                e.Graphics.DrawLines(pen,new[]{new PointF(x-6*u,y),new PointF(x-2*u,y+4*u),new PointF(x+6*u,y-5*u)});
+            float u=inset/17f,x=item.Width-inset-5*u,y=(item.Height-1)/2f;
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var pen=new Pen(color,Math.Max(1.4f,1.8f*u))) {
+                pen.LineJoin=LineJoin.Round;
+                pen.StartCap=pen.EndCap=LineCap.Round;
+                if(arrow) {
+                    float dx=(item.Owner.DefaultDropDownDirection==ToolStripDropDownDirection.Left ? -2.3f : 2.3f)*u;
+                    g.DrawLines(pen,new[]{new PointF(x-dx,y-4.6f*u),new PointF(x+dx,y),new PointF(x-dx,y+4.6f*u)});
+                } else g.DrawLines(pen,new[]{new PointF(x-5.5f*u,y),new PointF(x-1.8f*u,y+3.8f*u),new PointF(x+5.5f*u,y-4.5f*u)});
+            }
         }
     }
 
@@ -398,7 +671,7 @@ namespace ChatGPTQuota
         bool dark;
         enum Target { None, Refresh, Ignore, Update }
         Target hover;
-        public static readonly int[] Choices = { 1, 2, 5, 10, 15, 30 };
+        public static readonly int[] Choices = { 1, 2, 5, 10 };
         public int Minutes { get; private set; }
         internal string UpdateVersion { get; set; }
         UpdateStep step;
@@ -444,6 +717,12 @@ namespace ChatGPTQuota
             KeyPreview = true;
             using (var g = CreateGraphics()) scale = g.DpiX / 96f;
             Deactivate += delegate { Hide(); };
+            // The tray also uses this handle for update and shutdown callbacks.
+            FormClosing += delegate(object sender,FormClosingEventArgs e) {
+                if(e.CloseReason!=CloseReason.UserClosing) return;
+                e.Cancel=true;
+                Hide();
+            };
             KeyDown += delegate(object s, KeyEventArgs e) {
                 if (e.KeyCode == Keys.Escape) Hide();
                 if (!busy && (e.KeyCode == Keys.F5 || e.KeyCode == Keys.Enter)) refresh();
