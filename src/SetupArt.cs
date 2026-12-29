@@ -34,17 +34,17 @@ namespace ChatGPTQuotaSetup
                 g.PixelOffsetMode=PixelOffsetMode.Half;
                 g.TranslateTransform(x,y);
                 g.ScaleTransform(size/100f,size/100f);
-                var navy=Color.FromArgb(15,33,54);
-                var mint=Color.FromArgb(130,255,207);
+                var navy=NewYear.Sky;
+                var gold=NewYear.Year;
                 var face=new Rectangle(3,3,86,86);
                 if (!installer) {g.TranslateTransform(-1,-1);g.ScaleTransform(1.1f,1.1f);}
                 using (var path=Rounded(3,3,86,22))
-                using (var paint=new LinearGradientBrush(face,Color.FromArgb(18,196,159),Color.FromArgb(0,95,106),65f))
+                using (var paint=new LinearGradientBrush(face,NewYear.Logo,NewYear.Sky,65f))
                     g.FillPath(paint,path);
                 using (var arc=new Pen(Color.White,size<=24?10:8)) {
                     arc.StartCap=arc.EndCap=LineCap.Round;
                     g.DrawArc(arc,18,22,54,54,151,158);
-                    arc.Color=mint;
+                    arc.Color=gold;
                     g.DrawArc(arc,18,22,54,54,333,48);
                 }
                 using(var hand=new Pen(Color.White,size<=24?8:6)) {
@@ -52,6 +52,7 @@ namespace ChatGPTQuotaSetup
                     g.DrawLine(hand,45,50,59,38);
                 }
                 g.FillEllipse(Brushes.White,38,43,14,14);
+                NewYear.Star(g,72,17,10,gold);
                 if(installer) {
                     using (var b=new SolidBrush(navy)) g.FillEllipse(b,53,53,46,46);
                     using (var p=new Pen(Color.White,size<=24?6.5f:5)) {

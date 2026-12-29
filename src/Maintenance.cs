@@ -9,7 +9,7 @@ using System.Threading;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("ChatGPT Quota")]
-[assembly: System.Reflection.AssemblyVersion("1.7.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.4.0")]
 
 namespace ChatGPTQuotaSetup
 {
@@ -21,6 +21,7 @@ namespace ChatGPTQuotaSetup
         const string LegacyComponent = "{CE0DD975-BFCE-4889-BDC6-97E959EB290F}";
         const string AppComponent = "{401AFB17-18CD-4994-8F1F-FD7707907603}";
         static readonly string Release = typeof(Setup).Assembly.GetName().Version.ToString(3);
+        static readonly Color Accent = NewYear.Accent;
         const string DisplayName = "ChatGPT Quota";
         const string AppId = "ChatGPT-Quota";
         const string AppName = AppId+".exe";
@@ -139,10 +140,6 @@ namespace ChatGPTQuotaSetup
                 }
             }
         }
-        static string DesktopFolder(string exe)
-        {
-            return Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        }
 
         static string ErrorText(int code)
         {
@@ -175,6 +172,7 @@ namespace ChatGPTQuotaSetup
             back.SetBounds(px(144),px(134),px(90),px(34));
             confirm.SetBounds(px(244),px(134),px(90),px(34));
             back.Font=confirm.Font=new Font("Microsoft YaHei UI",10);
+            back.Cursor=confirm.Cursor=Cursors.Hand;
             back.FlatStyle=confirm.FlatStyle=FlatStyle.Flat;
             back.FlatAppearance.BorderColor=Color.FromArgb(200,208,213);
             confirm.ForeColor=Color.White;
@@ -190,8 +188,20 @@ namespace ChatGPTQuotaSetup
             return dialog;
         }
 
+        static void Style(Button button,bool primary)
+        {
+            button.Cursor=Cursors.Hand;
+            button.FlatStyle=FlatStyle.Flat;
+            button.BackColor=primary ? Accent : Color.White;
+            button.FlatAppearance.BorderColor=primary ? Accent : Color.FromArgb(200,208,213);
+            if(!primary) return;
+            button.ForeColor=Color.White;
+            button.FlatAppearance.MouseOverBackColor=NewYear.Shade(Accent,90);
+            button.FlatAppearance.MouseDownBackColor=NewYear.Shade(Accent,76);
+        }
+
         // Keep the window (and, on failure, the original controls and choices) in place.
-        static void ShowResult(Form host,string heading,string message,Action retry=null,bool warning=false,bool compact=false)
+        static void ShowResult(Form host,string heading,string message,Action retry=null,bool warning=false,bool compact=false,bool challenge=false)
         {
             bool failed=retry!=null;
             float scale=host.ClientSize.Width/(compact ? 356f : 484f);
@@ -199,18 +209,17 @@ namespace ChatGPTQuotaSetup
             int top=compact ? 0 : px(94), edge=px(compact ? 22 : 26);
             int width=host.ClientSize.Width, height=host.ClientSize.Height-top;
             int footer=height-px(65), y=height-px(compact ? 54 : 50), w=px(compact ? 90 : 108);
-            var accent=Color.FromArgb(0,116,90);
-            var ink=failed ? Color.FromArgb(183,52,54) : warning ? Color.FromArgb(167,97,10) : accent;
-            var tint=failed ? Color.FromArgb(255,237,236) : warning ? Color.FromArgb(255,245,220) : Color.FromArgb(225,247,239);
+            var ink=failed ? Color.FromArgb(183,52,54) : warning ? Color.FromArgb(167,97,10) : Accent;
+            var tint=failed ? Color.FromArgb(255,237,236) : warning ? Color.FromArgb(255,245,220) : Color.FromArgb(237,241,255);
             var page=new Panel {Name="Result",BackColor=Color.White,Bounds=new Rectangle(0,top,width,height)};
+            int radius=px(compact ? 16 : 25),centerX=width/2,centerY=px(compact ? 10 : 24)+radius;
             page.Paint+=delegate(object sender,PaintEventArgs e) {
                 var g=e.Graphics;
                 using(var rule=new SolidBrush(Color.FromArgb(226,231,235)))
                     g.FillRectangle(rule,edge,footer,width-2*edge,px(1));
-                float radius=px(compact ? 16 : 25);
                 g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                g.TranslateTransform(width/2f,px(compact ? 10 : 24)+radius);
-                g.ScaleTransform(radius/24,radius/24);
+                g.TranslateTransform(centerX,centerY);
+                g.ScaleTransform(radius/24f,radius/24f);
                 using(var fill=new SolidBrush(tint))
                 using(var pen=new Pen(ink,3.3f)) {
                     g.FillEllipse(fill,-24,-24,48,48);
@@ -225,23 +234,29 @@ namespace ChatGPTQuotaSetup
             var title=new Label {Name="Heading",Text=heading,TextAlign=ContentAlignment.MiddleCenter,
                 Font=new Font("Microsoft YaHei UI",compact ? 12 : 15,FontStyle.Bold)};
             title.SetBounds(edge,px(compact ? 45 : 82),width-2*edge,px(compact ? 25 : 32));
+            if(challenge) {
+                int labelWidth=title.PreferredWidth+px(4);
+                radius=px(15);
+                centerX=(width-labelWidth-px(8))/2;
+                centerY=px(26);
+                title.SetBounds(centerX+radius+px(8),px(9),labelWidth,px(34));
+            }
             var detail=new Label {Name="Message",Text=message,UseMnemonic=false,AutoEllipsis=true,
                 TextAlign=ContentAlignment.TopCenter,ForeColor=Color.FromArgb(86,99,112),
                 Font=new Font("Microsoft YaHei UI",compact ? 9 : 10)};
             int textY=px(compact ? 76 : 124);
             detail.SetBounds(edge,textY,width-2*edge,footer-textY-px(3));
-            var primary=new Button {Name="Primary",Text=failed ? "重试" : "完成",Cursor=Cursors.Hand,
-                Font=new Font("Microsoft YaHei UI",10,FontStyle.Bold),BackColor=accent,ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
-            primary.FlatAppearance.BorderColor=accent;
+            var primary=new Button {Name="Primary",Text=failed ? "重试" : "完成",
+                Font=new Font("Microsoft YaHei UI",10,FontStyle.Bold)};
+            Style(primary,true);
             primary.SetBounds(width-edge-w,y,w,px(34));
             page.Controls.AddRange(new Control[]{title,detail,primary});
             var originalCancel=host.CancelButton;
             host.SuspendLayout();
             foreach(Control child in host.Controls) if(child.Top>=top) child.Hide();
             if(failed) {
-                var back=new Button {Name="Back",Text="返回",FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand,
-                    Font=new Font("Microsoft YaHei UI",10),BackColor=Color.White};
-                back.FlatAppearance.BorderColor=Color.FromArgb(200,208,213);
+                var back=new Button {Name="Back",Text="返回",Font=new Font("Microsoft YaHei UI",10)};
+                Style(back,false);
                 back.SetBounds(primary.Left-px(compact ? 100 : 104),y,px(compact ? 90 : 94),px(34));
                 page.Controls.Add(back);
                 Action restore=delegate {
@@ -272,7 +287,12 @@ namespace ChatGPTQuotaSetup
             string detail=operation=="卸载" ? (clear ? "小组件设置已清除。" : "小组件设置已保留。") :
                 launch ? "小组件已启动，可在任务栏右下角查看额度。" : "可从安装目录启动小组件。";
             bool attention=!String.IsNullOrWhiteSpace(warning);
-            ShowResult(host,operation+"完成",attention ? warning.Trim() : detail,null,attention,compact);
+            // TODO(v1.7.5): 去掉 challenge 布局和活动入口，重新显示上方的正常启动说明。
+            bool challenge=!compact && !attention && status==0 && operation!="卸载";
+            ShowResult(host,operation+"完成",attention ? warning.Trim() : detail,null,attention,compact,challenge);
+#if !TRAY
+            if(challenge) ShowChallenge(host.Controls["Result"]);
+#endif
         }
 
         static int WindowsInstaller(string arguments)
@@ -415,7 +435,7 @@ namespace ChatGPTQuotaSetup
                                 int status=await System.Threading.Tasks.Task.Run(delegate {
                                     if(InstalledVersion()!=Release || !String.Equals(dir,InstalledFolder(false),StringComparison.OrdinalIgnoreCase))
                                         throw new IOException("已安装的版本有变化，请重新打开卸载程序。");
-                                    var links=new DesktopLinks(DesktopFolder(exe),exe);
+                                    var links=new DesktopLinks(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),exe);
                                     int result=ApplyChange(dir,exe,true,false,()=>RemoveProduct(links.Options(true,false)));
                                     warning=FinishRemoval(links,exe,false,erase);
                                     return result;
@@ -502,7 +522,7 @@ namespace ChatGPTQuotaSetup
             // Only remove preferences owned by the widget, after Windows Installer commits.
             using(var settings=Registry.CurrentUser.OpenSubKey(subkey,true)) {
                 if(settings==null) return;
-                foreach(string value in new[]{"RefreshMinutes","TrayWindowMinutes","UpdateCheckDays","LastUpdateCheck","UpdateRetryAt","LatestVersion","IgnoredVersion","LatestNotes"})
+                foreach(string value in new[]{"RefreshMinutes","TrayWindowMinutes","UpdateCheckDays","LastUpdateCheck","UpdateRetryAt","LatestVersion","IgnoredVersion","LatestNotes",NewYear.Setting})
                     settings.DeleteValue(value,false);
                 settings.DeleteValue("DesktopShortcut",false);
                 if(settings.ValueCount!=0 || settings.SubKeyCount!=0) return;

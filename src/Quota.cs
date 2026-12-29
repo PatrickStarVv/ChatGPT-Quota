@@ -17,10 +17,14 @@ namespace ChatGPTQuota
         public double? usedPercent { get; set; }
         public int? windowDurationMins { get; set; }
         public long? resetsAt { get; set; }
+        internal bool ShowAtLeastOnePercent;
 
         public int Remaining
         {
-            get { return (int)Math.Round(Math.Min(100, Math.Max(0, 100 - usedPercent.Value)), MidpointRounding.AwayFromZero); }
+            get {
+                double left = Math.Max(ShowAtLeastOnePercent ? 1 : 0, 100 - usedPercent.Value);
+                return (int)Math.Round(Math.Min(100, left), MidpointRounding.AwayFromZero);
+            }
         }
 
         public string Label
@@ -154,6 +158,7 @@ namespace ChatGPTQuota
 
     internal sealed class Response
     {
+        public bool? ordinaryUsageAllowed { get; set; }
         public Bucket rateLimits { get; set; }
         public Dictionary<string, Bucket> rateLimitsByLimitId { get; set; }
     }
@@ -225,6 +230,12 @@ namespace ChatGPTQuota
                 return new Snapshot { Error = "账号暂未提供额度数据" };
             var windows = new [] { b.primary, b.secondary }.Where(w => w != null && w.usedPercent.HasValue).ToArray();
             if (windows.Length == 0) return new Snapshot { Error = "当前额度数据不可用" };
+            // Match the desktop usage page's one-minute tolerance for included plan windows.
+            foreach (var window in windows) {
+                long minutes = window.windowDurationMins ?? 0;
+                window.ShowAtLeastOnePercent = data.ordinaryUsageAllowed == true &&
+                    (Math.Abs(minutes - QuotaWindow.FiveHours) <= 1 || Math.Abs(minutes - QuotaWindow.Week) <= 1);
+            }
             return new Snapshot { Plan = PlanName(b.planType), Windows = windows };
         }
 

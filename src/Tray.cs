@@ -46,8 +46,7 @@ namespace ChatGPTQuota
         readonly ToolStripMenuItem startup;
         ToolStripMenuItem trayDisplay;
         int trayMinutes=QuotaWindow.FiveHours;
-        const string CheckLabel = "检查更新";
-        readonly ToolStripMenuItem checkNow;
+        readonly CheckMenuItem checkNow=new CheckMenuItem();
         long lastUpdateCheck, retryAt;
         string availableVersion, ignoredVersion;
         bool displayedDot;
@@ -76,6 +75,12 @@ namespace ChatGPTQuota
             int interval=5;
             try { interval=(int)Registry.GetValue(SettingsKey,"RefreshMinutes",5); } catch (Exception) {}
             card=new Card(Refresh,interval);
+            try { card.Tune(Episode.Saved(Registry.GetValue(SettingsKey,NewYear.Setting,null))); }
+            catch (Exception) {}
+            card.ChannelChanged+=delegate(int station) {
+                try { Registry.SetValue(SettingsKey,NewYear.Setting,station,RegistryValueKind.DWord); }
+                catch (Exception) {}
+            };
             card.UpdateClicked+=OpenReleasePage;
             card.IgnoreClicked+=IgnoreUpdate;
             try {
@@ -100,7 +105,15 @@ namespace ChatGPTQuota
             },null,Timeout.Infinite,true);
             menuStyle.Apply(menu,menuFont);
             menu.Items.Add(IntervalMenu());
-            checkNow = new ToolStripMenuItem(CheckLabel,null,delegate { CheckForUpdates(true); });
+            checkNow.Click+=delegate {
+                if(checkNow.CanDownload) {
+                    menu.Close();
+                    OpenReleasePage();
+                } else {
+                    checkNow.BeginCheck();
+                    CheckForUpdates(true);
+                }
+            };
             startup = new ToolStripMenuItem("开机自启",null,ToggleStartup);
             menu.Items.Add(checkNow);
             menu.Items.Add(new ToolStripSeparator());
@@ -109,17 +122,12 @@ namespace ChatGPTQuota
             var exit=new ExitMenuItem();
             exit.Click+=delegate { RequestExit(); };
             menu.Items.Add(exit);
-            menu.Opening += delegate {
-                card.Hide();
-                menuStyle.SetTheme(Art.LightTaskbar());
-                startup.Checked=IsStartup();
-            };
+            menu.Closed+=delegate { checkNow.ResetCheck(); };
             menu.Opened+=delegate { TrayMenu.AlignSubmenus(menu,Screen.FromRectangle(menu.Bounds).WorkingArea); };
-            tray.ContextMenuStrip=menu;
+            tray.RightClick+=ShowTrayMenu;
             tray.LeftClick += delegate {
                 if (exiting || closed) return;
                 if (card.Visible) { card.Hide(); return; }
-                UpdateNotice();
                 Check();
                 PresentCard();
             };
@@ -159,8 +167,13 @@ namespace ChatGPTQuota
 
         TimeSpan Period { get { return TimeSpan.FromMinutes(card.Minutes); } }
 
-        void UpdateTrayMenu()
+        void ShowTrayMenu()
         {
+            if(exiting || closed || menu.Visible) return;
+            card.Hide();
+            menuStyle.SetTheme(Art.LightTaskbar(),card.Channel);
+            startup.Checked=IsStartup();
+            // Take one snapshot of the rows before measuring and positioning the menu.
             bool available=data!=null && data.HasTrayChoice;
             if(available && trayDisplay==null) {
                 trayDisplay=new ToolStripMenuItem("额度周期");
@@ -171,6 +184,9 @@ namespace ChatGPTQuota
                 menu.Items.Insert(0,trayDisplay);
             }
             if(trayDisplay!=null) trayDisplay.Available=available;
+            var anchor=tray.PopupAnchor;
+            var size=menu.GetPreferredSize(Size.Empty);
+            menu.Show(TrayMenu.MainPosition(anchor,size,Screen.FromPoint(anchor).WorkingArea));
         }
 
         void AddTrayChoice(ToolStripDropDownMenu list,string label,int minutes)
@@ -219,21 +235,18 @@ namespace ChatGPTQuota
             card.Present(data,busy,tray.PopupAnchor,tray.Text);
         }
 
-        void UpdateNotice(bool manual=false, bool failed=false)
+        void UpdateNotice()
         {
-            // A manual check can show a skipped release once without restoring its dot.
             if (current!=null && displayedDot!=ShowUpdateDot) UpdateIcon();
-            string notice=manual || ShowUpdateDot ? availableVersion : null;
-            if (!manual && card.UpdateVersion==notice && !card.ShowingCheckResult) return;
+            string notice=ShowUpdateDot ? availableVersion : null;
+            if (card.UpdateVersion==notice) return;
             card.UpdateVersion=notice;
-            card.SetUpdateStep(failed ? UpdateStep.CheckFailed :
-                manual && notice==null ? UpdateStep.Current : UpdateStep.Available);
-            if (manual || card.Visible) PresentCard();
+            if (card.Visible) PresentCard();
         }
 
         void IgnoreUpdate()
         {
-            if (exiting || closed || card.UpdateVersion==null || card.ShowingCheckResult) return;
+            if (exiting || closed || card.UpdateVersion==null) return;
             ignoredVersion=card.UpdateVersion;
             UpdateNotice();
             try { Registry.SetValue(SettingsKey,"IgnoredVersion",ignoredVersion); }
@@ -251,7 +264,7 @@ namespace ChatGPTQuota
 
         void OpenReleasePage()
         {
-            if(exiting || closed || card.UpdateVersion==null || card.ShowingCheckResult) return;
+            if(exiting || closed || availableVersion==null) return;
             try { using(Process.Start(new ProcessStartInfo(Updates.Page) { UseShellExecute=true })) {} }
             catch(Exception) { MessageBox.Show("无法打开 GitHub 发布页。","ChatGPT Quota"); }
         }
@@ -271,8 +284,6 @@ namespace ChatGPTQuota
             var check=manual ? UpdateCheck.Manual : Updates.Automatic(lastUpdateCheck,retryAt,now);
             if (check==UpdateCheck.None) return;
             checkingUpdates=true;
-            checkNow.Enabled=false;
-            checkNow.Text="检查中…";
             // Consume a retry before dispatch. Only the regular attempt starts a new cycle.
             if (!manual) SetRetry(0);
             if (check==UpdateCheck.Scheduled) {
@@ -290,22 +301,20 @@ namespace ChatGPTQuota
         void FinishUpdateCheck(Version latest,UpdateCheck check)
         {
             if (closed || exiting) return;
-            bool manual=check==UpdateCheck.Manual;
             SetRetry(Updates.NextRetry(check,latest!=null,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),retryAt));
             checkingUpdates=false;
-            checkNow.Enabled=true;
-            checkNow.Text=CheckLabel;
+            // A click during an automatic request shares the same response.
+            checkNow.FinishCheck(latest);
             if (latest!=null) {
                 string available=latest>Updates.Current ? latest.ToString() : null;
                 if (available!=availableVersion) {
                     availableVersion=available;
                     try { Registry.SetValue(SettingsKey,"LatestVersion",available??""); }
                     catch (Exception) {}
-                    if(!manual) UpdateNotice();
+                    UpdateNotice();
                 }
             }
-            if (manual) {
-                UpdateNotice(true,latest==null);
+            if (check==UpdateCheck.Manual) {
                 // A scheduled check or retry may have come due during the manual request.
                 CheckAutomaticUpdates();
             }
@@ -401,7 +410,6 @@ namespace ChatGPTQuota
         void UpdateDisplay(bool sample=false)
         {
             UpdateTip();
-            UpdateTrayMenu();
             UpdateIcon(sample);
             if (card.Visible) PresentCard();
         }

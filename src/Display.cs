@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using ChatGPTQuotaSetup;
 
 namespace ChatGPTQuota
 {
@@ -57,8 +58,8 @@ namespace ChatGPTQuota
         Data data;
         bool visible,registered;
         public event Action LeftClick;
+        public event Action RightClick;
         public event EventHandler Registered;
-        public ContextMenuStrip ContextMenuStrip { get; set; }
         internal Point PopupAnchor { get; private set; }
 
         public NativeTrayIcon()
@@ -117,10 +118,9 @@ namespace ChatGPTQuota
                 Rectangle r=Bounds();
                 PopupAnchor=r.IsEmpty ? click : new Point(r.Left+r.Width/2,r.Top+r.Height/2);
                 if(m.LParam==(IntPtr)LeftUp && LeftClick!=null) LeftClick();
-                if(m.LParam==(IntPtr)RightUp && ContextMenuStrip!=null) {
+                if(m.LParam==(IntPtr)RightUp && RightClick!=null) {
                     SetForegroundWindow(Handle);
-                    var size=ContextMenuStrip.GetPreferredSize(Size.Empty);
-                    ContextMenuStrip.Show(TrayMenu.MainPosition(PopupAnchor,size,Screen.FromPoint(PopupAnchor).WorkingArea));
+                    RightClick();
                 }
                 return;
             }
@@ -296,6 +296,7 @@ namespace ChatGPTQuota
             using (var mask=new Bitmap(size*2,size*2))
             using (var format=StringFormat.GenericTypographic) {
                 int left, right, top, bottom;
+                float scaleX=1f;
                 do {
                     using (var g=Graphics.FromImage(mask))
                     using (var font=new Font("Segoe UI Semibold",em,FontStyle.Regular,GraphicsUnit.Pixel)) {
@@ -312,7 +313,7 @@ namespace ChatGPTQuota
                             g.DrawString("0",font,Brushes.White,firstZero/widthScale,size/4,format);
                             g.DrawString("0",font,Brushes.White,secondZero/widthScale,size/4,format);
                         } else {
-                            g.ScaleTransform(1f,1.11f);
+                            g.ScaleTransform(scaleX,1.11f);
                             g.DrawString(label,font,Brushes.White,size/4,size/4,format);
                         }
                     }
@@ -324,8 +325,13 @@ namespace ChatGPTQuota
                             left=Math.Min(x,left); top=Math.Min(y,top);
                             right=Math.Max(x,right); bottom=Math.Max(y,bottom);
                         }
-                    em--;
-                } while ((right-left+1>size || bottom-top+1>size) && em>=6);
+                    int width=right-left+1, height=bottom-top+1;
+                    if (width<=size && height<=size) break;
+                    // At 125% some pairs ending in 4 are one pixel too wide. Keep their height.
+                    if (size==20 && n>=10 && n<100 && width==size+1 && height<=size && scaleX==1f)
+                        scaleX=(float)size/width;
+                    else em--;
+                } while (em>=6);
                 int dx=(size-(right-left+1))/2, dy=(size-(bottom-top+1)+1)/2;
                 if (updateDot) {
                     // Leave one clear row above the digits, preserving the font and its pixel grid.
@@ -383,6 +389,12 @@ namespace ChatGPTQuota
     {
         bool versionDown;
         Task pendingHide;
+
+        // Framework closes the menu here, before the item's own Click handler runs.
+        protected override void OnItemClicked(ToolStripItemClickedEventArgs e)
+        {
+            if(!(e.ClickedItem is CheckMenuItem)) base.OnItemClicked(e);
+        }
 
         protected override void OnItemAdded(ToolStripItemEventArgs e)
         {
@@ -475,6 +487,39 @@ namespace ChatGPTQuota
         }
     }
 
+    internal sealed class CheckMenuItem : ToolStripMenuItem
+    {
+        const string Label="检查更新";
+        bool pending;
+        internal bool CanDownload { get; private set; }
+
+        internal CheckMenuItem() : base(Label) {}
+
+        internal void BeginCheck()
+        {
+            pending=true;
+            Enabled=false;
+            Text="检查中…";
+        }
+
+        internal void FinishCheck(Version latest)
+        {
+            // Closing the menu drops only this request's inline feedback.
+            if(!pending) return;
+            pending=false;
+            CanDownload=latest!=null && latest>Updates.Current;
+            Text=latest==null ? "检查失败" : CanDownload ? "新版 v"+latest : "已是最新版本";
+            Enabled=latest==null || CanDownload;
+        }
+
+        internal void ResetCheck()
+        {
+            pending=CanDownload=false;
+            Text=Label;
+            Enabled=true;
+        }
+    }
+
     internal sealed class ExitMenuItem : ToolStripMenuItem
     {
         internal readonly string VersionText="v"+Updates.Current.ToString(3);
@@ -486,11 +531,11 @@ namespace ChatGPTQuota
             AccessibleDescription="当前版本 "+VersionText;
         }
 
-        internal int Measure(Font font,int inset)
+        internal int Measure(Font font,int inset,int portrait)
         {
             if(VersionFont!=null) VersionFont.Dispose();
             VersionFont=new Font(font.FontFamily,font.SizeInPoints*.875f,GraphicsUnit.Point);
-            ExitWidth=TrayMenu.TextWidth(Text,font)+2*inset;
+            ExitWidth=TrayMenu.TextWidth(Text,font)+2*inset+portrait;
             return ExitWidth+TrayMenu.TextWidth(VersionText,VersionFont)+inset*3/2;
         }
 
@@ -519,15 +564,17 @@ namespace ChatGPTQuota
                 return TextRenderer.MeasureText(g,text,font,Size.Empty,TextFlags).Width;
         }
 
-        internal void SetTheme(bool light)
+        readonly Sheet faces=new Sheet("Friends.png",3);
+        internal void SetTheme(bool light,int channel=0)
         {
             bool contrast=SystemInformation.HighContrast;
-            background=contrast ? SystemColors.Menu : light ? Color.FromArgb(250,250,250) : Color.FromArgb(44,44,44);
-            foreground=contrast ? SystemColors.MenuText : light ? Color.FromArgb(28,28,28) : Color.WhiteSmoke;
-            hover=contrast ? SystemColors.Highlight : light ? Color.FromArgb(233,233,233) : Color.FromArgb(65,65,65);
-            line=contrast ? SystemColors.MenuText : light ? Color.Gainsboro : Color.FromArgb(66,66,66);
-            highlightText=contrast ? SystemColors.HighlightText : foreground;
-            secondary=contrast ? SystemColors.MenuText : light ? Color.FromArgb(110,115,122) : Color.FromArgb(175,179,186);
+            var skin=Episode.Guide[channel];
+            background=contrast ? SystemColors.Menu : skin.Face(!light);
+            foreground=contrast ? SystemColors.MenuText : skin.Ink(!light);
+            hover=contrast ? SystemColors.Highlight : skin.Tint(!light);
+            line=contrast ? SystemColors.MenuText : skin.Rule(!light);
+            highlightText=contrast ? SystemColors.HighlightText : skin.AccentInk(!light);
+            secondary=contrast ? SystemColors.MenuText : skin.Muted(!light);
         }
 
         internal void Apply(ToolStripDropDownMenu menu,Font font,bool compact=false)
@@ -544,16 +591,20 @@ namespace ChatGPTQuota
             int pad=(int)Math.Round(font.Height*.225);
             int height=font.Height+2*(pad+2)-(compact ? 1 : 0);
             int gutter=compact ? 7*inset/2 : 4*inset;
+            int portrait=menu is ContextMenuStrip ? inset*2 : 0;
+            if(portrait>0) menu.Disposed+=delegate { faces.Dispose(); };
             menu.ItemAdded+=delegate(object sender,ToolStripItemEventArgs e) {
                 var item=e.Item as ToolStripMenuItem;
                 if(item==null) return;
                 item.Padding=new Padding(0,pad,0,pad);
                 item.ShowShortcutKeys=false;
                 var exit=item as ExitMenuItem;
-                int width=exit==null ? TextWidth(item.Text,textFont)+gutter : exit.Measure(textFont,inset);
+                int width=exit==null ? TextWidth(item.Text,textFont)+gutter+portrait : exit.Measure(textFont,inset,portrait);
                 // Painting and hit testing must use the same full width.
                 item.AutoSize=false;
                 if(width>menu.MinimumSize.Width) {
+                    // DropDownMenu otherwise widens itself when the check result arrives.
+                    if(menu is TrayContextMenu) menu.MaximumSize=new Size(width,0);
                     menu.MinimumSize=new Size(width,0);
                     foreach(ToolStripItem row in menu.Items)
                         if(row is ToolStripMenuItem) row.Width=width;
@@ -622,9 +673,16 @@ namespace ChatGPTQuota
         }
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            var color=!e.Item.Enabled ? SystemColors.GrayText : e.Item.Selected ? highlightText : foreground;
+            var color=!e.Item.Enabled ? secondary : e.Item.Selected ? highlightText : foreground;
             var rect=new Rectangle(inset,0,e.Item.Width-2*inset,e.Item.Height);
-            TextRenderer.DrawText(e.Graphics,e.Text,e.TextFont,rect,color,TextFlags);
+            if(e.Item.Owner is ContextMenuStrip) {
+                int portrait=e.Item is ExitMenuItem ? 1 : e.Item is CheckMenuItem ? 0 :
+                    e.Text=="开机自启" ? 2 : e.Text=="额度周期" ? 5 : 3;
+                float side=Math.Min(e.Item.Height-3,inset*1.75f);
+                faces.Paint(e.Graphics,portrait,inset*.58f,(e.Item.Height-side)/2f,side);
+                rect.X+=2*inset;rect.Width-=2*inset;
+            }
+            TextRenderer.DrawText(e.Graphics,e.Text,e.TextFont,rect,color,TextFlags|TextFormatFlags.EndEllipsis);
             var exit=e.Item as ExitMenuItem;
             if(exit!=null) {
                 TextRenderer.DrawText(e.Graphics,exit.VersionText,exit.VersionFont,rect,secondary,TextFlags|TextFormatFlags.Right);
@@ -657,48 +715,46 @@ namespace ChatGPTQuota
         }
     }
 
-    internal enum UpdateStep { Available, Current, CheckFailed }
-
-    internal sealed class Card : Form
+    internal sealed partial class Card : Form
     {
-        const int Wide = 316;
-        const int Row = 102;
+        const int Wide = 360;
+        const int Header = 150, RowsTop = Header+42, Row = 101;
+        readonly Sheet faces=new Sheet("Friends.png",3);
+        int channel,stationHover=-1;
+        internal int Channel {get {return channel;}}
+        internal event Action<int> ChannelChanged;
+        internal void Tune(int number) {
+            int count=Episode.Guide.Length;
+            int next=(number%count+count)%count;
+            if(next==channel) return;
+            channel=next;
+            dark=Episode.Guide[next].NightScene;
+            SwitchView(View.Daily);
+            if(ChannelChanged!=null) ChannelChanged(next);
+        }
+        int StationAt(Point p) {
+            float x=p.X/scale,y=p.Y/scale-Header;
+            if(y<5 || y>=37) return -1;
+            if(x>=277 && x<346) return Episode.Guide.Length;
+            return x>=192 && x<192+Episode.Guide.Length*16 ? (int)((x-192)/16) : -1;
+        }
+        readonly NewYearBanner banner=new NewYearBanner();
         const int UpdateHeight = 40;
-        const int IgnoreLeft = 114, IgnoreRight = 200, ActionLeft = 209, ActionRight = 296;
+        const int IgnoreLeft = 114, IgnoreRight = 200, ActionLeft = 209, ActionRight = 347;
         int FooterTop { get { return UpdateTop + (HasBanner ? UpdateHeight : 0); } }
         int Tall { get { return FooterTop + 52; } }
         float scale;
         bool dark;
-        enum Target { None, Refresh, Ignore, Update }
+        enum Target { None, Refresh, Ignore, Update, Restore, Camera, Cake, Pan, Hat, Star, Attic }
         Target hover;
         public static readonly int[] Choices = { 1, 2, 5, 10 };
         public int Minutes { get; private set; }
         internal string UpdateVersion { get; set; }
-        UpdateStep step;
-        internal bool ShowingCheckResult { get { return step!=UpdateStep.Available; } }
-        bool UpdateEnabled { get { return !ShowingCheckResult && !String.IsNullOrEmpty(UpdateVersion); } }
-        string UpdateText {
-            get {
-                if(step==UpdateStep.Current) return "已是最新版本 v"+Updates.Current.ToString(3);
-                if(step==UpdateStep.CheckFailed) return "检查更新失败，请稍后重试";
-                return "新版 v"+UpdateVersion;
-            }
-        }
-        internal void SetUpdateStep(UpdateStep value)
-        {
-            if (hover==Target.Update || hover==Target.Ignore) SetHover(Target.None);
-            step=value;
-            DescribeUpdate();
-            Invalidate();
-        }
-        void DescribeUpdate()
-        {
-            AccessibleDescription=HasBanner ? UpdateText+(UpdateEnabled ? "，按 I 忽略此版本，按 U 前往下载" : "") : null;
-        }
+        string UpdateText { get { return "新版 v"+UpdateVersion; } }
         internal event Action UpdateClicked;
         internal event Action IgnoreClicked;
-        bool HasBanner { get { return ShowingCheckResult || !String.IsNullOrEmpty(UpdateVersion); } }
-        int UpdateTop { get { return 56 + (data==null ? 1 : Math.Max(1,data.Windows.Length))*Row; } }
+        bool HasBanner { get { return !String.IsNullOrEmpty(UpdateVersion); } }
+        int UpdateTop { get { return RowsTop + (data==null || data.Windows==null ? 1 : Math.Max(1,data.Windows.Length))*Row; } }
         Snapshot data;
         bool busy;
         readonly Action refresh;
@@ -713,7 +769,7 @@ namespace ChatGPTQuota
             DoubleBuffered = true;
             ShowInTaskbar = false;
             TopMost = true;
-            Text = "ChatGPT 额度";
+            Text = "ChatGPT Quota";
             KeyPreview = true;
             using (var g = CreateGraphics()) scale = g.DpiX / 96f;
             Deactivate += delegate { Hide(); };
@@ -724,22 +780,14 @@ namespace ChatGPTQuota
                 Hide();
             };
             KeyDown += delegate(object s, KeyEventArgs e) {
-                if (e.KeyCode == Keys.Escape) Hide();
-                if (!busy && (e.KeyCode == Keys.F5 || e.KeyCode == Keys.Enter)) refresh();
-                if (e.KeyData == Keys.I && UpdateEnabled && IgnoreClicked!=null) {
-                    e.SuppressKeyPress=true;
-                    IgnoreClicked();
-                }
-                if (e.KeyCode == Keys.U && UpdateEnabled && UpdateClicked!=null) {
-                    e.SuppressKeyPress=true;
-                    UpdateClicked();
-                }
+                if (e.KeyData == Keys.Escape) Hide();
+                else if (!busy && (e.KeyData == Keys.F5 || e.KeyData == Keys.Enter)) refresh();
+                else if (e.KeyData == Keys.I && HasBanner && IgnoreClicked!=null) IgnoreClicked();
+                else if (e.KeyData == Keys.U && HasBanner && UpdateClicked!=null) UpdateClicked();
+                else return;
+                e.SuppressKeyPress=true;
             };
-            MouseMove += delegate(object s, MouseEventArgs e) { SetHover(ButtonAt(e.Location)); };
-            MouseLeave += delegate { SetHover(Target.None); };
-            MouseClick += delegate(object s, MouseEventArgs e) {
-                if (e.Button == MouseButtons.Left) ClickAt(e.Location);
-            };
+            MouseLeave += delegate { if(pressed!=Target.Hat) SetHover(Target.None); };
         }
 
         protected override CreateParams CreateParams
@@ -752,6 +800,15 @@ namespace ChatGPTQuota
             Art.RoundWindow(Handle);
         }
 
+        protected override bool ProcessCmdKey(ref Message msg,Keys keyData)
+        {
+            if(keyData==Keys.Left || keyData==Keys.Right) {
+                Tune(channel+(keyData==Keys.Right ? 1 : -1));
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg,keyData);
+        }
+
         internal void SetInterval(int minutes)
         {
             if (minutes==Minutes || Array.IndexOf(Choices,minutes)<0) return;
@@ -760,26 +817,33 @@ namespace ChatGPTQuota
         }
         Target ButtonAt(Point p)
         {
-            if (UpdateEnabled && p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale) {
+            if (HasBanner && p.Y>=UpdateTop*scale && p.Y<(UpdateTop+30)*scale) {
                 if (p.X>=IgnoreLeft*scale && p.X<IgnoreRight*scale) return Target.Ignore;
                 if (p.X>=ActionLeft*scale && p.X<ActionRight*scale) return Target.Update;
             }
-            if (!busy && p.X>=205*scale && p.X<297*scale &&
-                p.Y>=(FooterTop+10)*scale && p.Y<(FooterTop+42)*scale) return Target.Refresh;
-            return Target.None;
+            if (!busy && p.X>=235*scale && p.X<347*scale &&
+                p.Y>=(FooterTop+7)*scale && p.Y<(FooterTop+41)*scale) return Target.Refresh;
+            return DetailAt(p);
         }
         internal void ClickAt(Point p)
         {
+            int station=StationAt(p);
+            if(station>=0) {
+                Tune(station==Episode.Guide.Length ? channel+1 : station);
+                return;
+            }
             var button=ButtonAt(p);
             if (button==Target.Refresh) refresh();
-            if (button==Target.Ignore && IgnoreClicked!=null) IgnoreClicked();
-            if (button==Target.Update && UpdateClicked!=null) UpdateClicked();
+            else if (button==Target.Ignore && IgnoreClicked!=null) IgnoreClicked();
+            else if (button==Target.Update && UpdateClicked!=null) UpdateClicked();
+            else ClickDetail(button);
         }
-        void SetHover(Target value)
+        void SetHover(Target value,int station=-1)
         {
-            if (hover == value) return;
+            if (hover == value && stationHover==station) return;
             hover = value;
-            Cursor = hover!=Target.None ? Cursors.Hand : Cursors.Default;
+            stationHover = station;
+            Cursor = hover!=Target.None || station>=0 ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
         internal static Point PopupPosition(Point anchor,Size size,Rectangle area)
@@ -791,13 +855,12 @@ namespace ChatGPTQuota
 
         public void Present(Snapshot snap, bool loading, Point anchor, string tip)
         {
-            bool light = true;
-            try {
-                light = (int)Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1) != 0;
-            } catch (Exception) {}
-            Configure(snap,loading,!light,scale,tip);
+            Configure(snap,loading,Episode.Guide[channel].NightScene,scale,tip);
             Location=PopupPosition(anchor,Size,Screen.FromPoint(anchor).WorkingArea);
+            // The refresh can finish while the pointer stays over the same button.
+            var pointer=PointToClient(Cursor.Position);
             if (!Visible) { Show(); Activate(); }
+            if(pressed!=Target.Hat) SetHover(ButtonAt(pointer),StationAt(pointer));
         }
         public void Configure(Snapshot snap, bool loading, bool night, float dpi, string tip=null)
         {
@@ -807,8 +870,7 @@ namespace ChatGPTQuota
             scale = dpi;
             ClientSize=new Size((int)Math.Round(Wide*scale),(int)Math.Round(Tall*scale));
             AccessibleName = data == null ? "查询额度中…" : tip ?? data.Tip();
-            DescribeUpdate();
-            SetHover(Target.None);
+            AccessibleDescription="左右方向键换台"+(HasBanner ? "。"+UpdateText+"，按 I 忽略此版本，按 U 前往下载" : "");
             Invalidate();
         }
 
@@ -820,99 +882,126 @@ namespace ChatGPTQuota
                 LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
                 g.DrawString(text,font,brush,new RectangleF(x,y,w,h),fmt);
         }
+        protected override void Dispose(bool disposing)
+        {
+            if(disposing) {CancelInput();banner.Dispose();faces.Dispose();props.Dispose();}
+            base.Dispose(disposing);
+        }
+        void ChannelStrip(Graphics g,Episode skin)
+        {
+            Color key=skin.AccentInk(dark),paper=skin.Paper(dark),ink=skin.Ink(dark);
+            float y=Header+21;
+            using(var p=new Pen(key,1.45f)) {
+                p.StartCap=p.EndCap=LineCap.Round;
+                g.DrawLine(p,27,y-7,22,y-13);
+                g.DrawLine(p,27,y-7,33,y-14);
+            }
+            Art.Box(g,key,15,y-8,31,20,5);
+            Art.Box(g,paper,17,y-6,21,16,3);
+            Write(g,(channel+1).ToString("00"),key,11,16.7f,y-7,21.5f,18,true,StringAlignment.Center,true);
+            using(var b=new SolidBrush(paper)) {
+                g.FillEllipse(b,40,y-3,3,3);g.FillEllipse(b,40,y+3,3,3);
+            }
+            Write(g,ChannelTitle,ink,14.2f,52,Header,136,43,true);
+            for(int i=0;i<Episode.Guide.Length;i++) {
+                float cx=200+16*i, r=i==stationHover ? 4 : 2.6f;
+                if(i==channel) Art.Box(g,key,cx-5.4f,y-3.1f,10.8f,6.2f,3);
+                else {
+                    Color col=i==stationHover ? key : NewYear.Mix(paper,ink,30);
+                    using(var b=new SolidBrush(col)) g.FillEllipse(b,cx-r,y-r,2*r,2*r);
+                }
+            }
+            bool over=stationHover==Episode.Guide.Length;
+            Art.Box(g,over?key:skin.Face(dark),277,y-13,69,26,13);
+            Color control=over?paper:key;
+            Write(g,"换台",control,12,285,y-13,35,26,true,StringAlignment.Center);
+            using(var p=new Pen(control,1.6f)){
+                p.LineJoin=LineJoin.Round;p.StartCap=p.EndCap=LineCap.Round;
+                for(int i=324;i<333;i+=5) g.DrawLines(p,new[]{new PointF(i,y-3.3f),new PointF(i+3.4f,y),new PointF(i,y+3.3f)});
+            }
+        }
+        void DrawWindow(Graphics g,Episode skin,int index,int y)
+        {
+            var w=data.Windows[index];
+            int n=w.Remaining;
+            Color ink=skin.Ink(dark),sub=skin.Muted(dark),face=skin.Face(dark);
+            Color bar=Art.Level(data.Stale ? -1 : n,!dark);
+            Art.Box(g,face,12,y,336,94,14);
+            faces.Paint(g,index==0 ? skin.First : skin.Second,20,y+5,33);
+            Write(g,w.Label,ink,14.5f,55,y+4,169,35,true);
+            Write(g,n+"%",bar,28,235,y-1,101,44,true,StringAlignment.Far,true);
+            Art.Box(g,skin.Rule(dark),26,y+45,308,8,4);
+            if(n>0) {
+                float wFill=3.08f*n;
+                if(wFill>=8) Art.Box(g,bar,26,y+45,wFill,8,4);
+                else using (var b=new SolidBrush(bar)) g.FillEllipse(b,26,y+45,wFill,8);
+            }
+            DrawMarker(g,index,n,bar,face);
+            string duration=w.Countdown(DateTimeOffset.Now);
+            if(duration.Length==0) {
+                Write(g,w.ResetStatus,sub,12.5f,24,y+58,310,29);
+            } else {
+                Write(g,duration+" 后重置",sub,13,24,y+58,202,29);
+                Write(g,w.ResetLabel,sub,12.7f,232,y+58,104,29,align:StringAlignment.Far);
+            }
+        }
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g=e.Graphics;
+            var g=e.Graphics;
+            var skin=Episode.Guide[channel];
+            Color paper=skin.Paper(dark),fg=skin.Ink(dark),sub=skin.Muted(dark),accent=skin.AccentInk(dark);
+            g.Clear(paper);
+            banner.Paint(g,ClientSize.Width,(int)Math.Round(Header*scale),StillName);
             g.ScaleTransform(scale,scale);
             g.SmoothingMode=SmoothingMode.AntiAlias;
             g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
-            Color fg=dark ? Color.WhiteSmoke : Color.FromArgb(22,31,42);
-            Color sub=dark ? Color.FromArgb(174,184,194) : Color.FromArgb(90,102,116);
-            Color line=dark ? Color.FromArgb(62,68,77) : Color.FromArgb(224,229,234);
-            Color soft=dark ? Color.FromArgb(49,55,65) : Color.FromArgb(239,243,246);
-            Color accent=dark ? Color.FromArgb(76,225,176) : Color.FromArgb(0,141,104);
-            g.Clear(dark ? Color.FromArgb(31,35,42) : Color.White);
-            ChatGPTQuotaSetup.SetupArt.Paint(g,20,17,25,false);
-            Write(g,"ChatGPT 额度",fg,16,52,14,140,30,true);
-            if (data != null && data.Plan.Length>0) {
-                int w=Math.Min(104,24+8*data.Plan.Length);
-                Art.Box(g,soft,296-w,18,w,23,11);
-                Write(g,data.Plan,sub,11,296-w,18,w,23,true,StringAlignment.Center,true);
-            }
-            if (data==null || data.Error != null) {
-                Write(g,data==null ? "查询额度中…" : "暂无法获取额度",fg,17,18,67,280,31,true);
-                Write(g,data==null ? "正在连接 ChatGPT" : data.Error,sub,13,18,100,280,27);
+            ChannelStrip(g,skin);
+            if (data==null || data.Error!=null || data.Windows==null || data.Windows.Length==0) {
+                Art.Box(g,skin.Face(dark),12,RowsTop,336,94,14);
+                faces.Paint(g,data==null ? 0 : 1,24,RowsTop+18,54);
+                Write(g,data==null ? "查询额度中…" : "暂无法获取额度",fg,16,88,RowsTop+14,247,31,true);
+                Write(g,data==null ? "正在连接…" : data.Error??"请稍后再试",sub,12,88,RowsTop+46,247,29);
             } else {
-                int y=56;
-                var now=DateTimeOffset.Now;
-                foreach (var w in data.Windows) {
-                    int n=w.Remaining;
-                    Color bar=Art.Level(data.Stale ? -1 : n,!dark);
-                    string label=w.Label;
-                    // Leading digits have a wider left bearing than Chinese glyphs.
-                    float labelX=Char.IsDigit(label[0]) ? 17 : (float)Math.Ceiling(18*scale)/scale;
-                    Write(g,label,fg,14,labelX,y+4,180,35,true);
-                    Write(g,n+"%",bar,28,194,y-2,105,44,true,StringAlignment.Far,true);
-                    Art.Box(g,line,20,y+47,276,8,4);
-                    if (n>0) Art.Box(g,bar,20,y+47,2.76f*n,8,4);
-                    string duration=w.Countdown(now);
-                    if (duration.Length==0) {
-                        Write(g,w.ResetStatus,sub,12,18,y+61,280,28);
-                    } else {
-                        Write(g,"Resets in",sub,13,18,y+61,63,28,latin:true);
-                        Write(g,duration,fg,14,79,y+61,127,28,true,latin:true);
-                        Write(g,w.ResetLabel,sub,13,205,y+61,93,28,align:StringAlignment.Far);
-                    }
-                    y+=Row;
+                for(int i=0;i<data.Windows.Length;i++) DrawWindow(g,skin,i,RowsTop+i*Row);
+            }
+            if(HasBanner) {
+                int y=UpdateTop;
+                Art.Box(g,skin.Face(dark),12,y,336,30,9);
+                Write(g,UpdateText,accent,12,22,y,IgnoreLeft-22,30,true);
+                if(hover==Target.Ignore) Art.Box(g,skin.Tint(dark),IgnoreLeft,y,IgnoreRight-IgnoreLeft,30,8);
+                Write(g,"忽略此版本",sub,12,IgnoreLeft,y,IgnoreRight-IgnoreLeft,30,false,StringAlignment.Center);
+                if(hover==Target.Update) Art.Box(g,skin.Tint(dark),ActionLeft,y,ActionRight-ActionLeft,30,8);
+                Write(g,"前往下载",accent,12,ActionLeft,y,ActionRight-ActionLeft-16,30,true,StringAlignment.Center);
+                using(var pen=new Pen(accent,1.5f)) {
+                    pen.StartCap=pen.EndCap=LineCap.Round;
+                    g.DrawLine(pen,307,y+20,316,y+11);
+                    g.DrawLines(pen,new[]{new Point(308,y+11),new Point(316,y+11),new Point(316,y+19)});
                 }
             }
             int top=FooterTop;
-            if (HasBanner) {
-                int y=UpdateTop;
-                bool error=step==UpdateStep.CheckFailed;
-                Color link=error ? Art.Level(0,!dark) : dark ? accent : Color.FromArgb(0,105,78);
-                Art.Box(g,Color.FromArgb(23,link),20,y,276,30,8);
-                Write(g,UpdateText,link,12,27,y,ShowingCheckResult ? 260 : IgnoreLeft-27,30,true);
-                if (UpdateEnabled) {
-                    if (hover==Target.Ignore) Art.Box(g,Color.FromArgb(23,sub),IgnoreLeft,y,IgnoreRight-IgnoreLeft,30,8);
-                    Write(g,"忽略此版本",sub,12,IgnoreLeft,y,IgnoreRight-IgnoreLeft,30,false,StringAlignment.Center);
-                    if (hover==Target.Update) Art.Box(g,Color.FromArgb(23,link),ActionLeft,y,ActionRight-ActionLeft,30,8);
-                    Write(g,"前往下载",link,12,ActionLeft,y,ActionRight-ActionLeft-18,30,true,StringAlignment.Center);
-                    using (var pen=new Pen(link,1.5f)) {
-                        pen.StartCap=pen.EndCap=LineCap.Round;
-                        g.DrawLine(pen,273,y+20,282,y+11);
-                        g.DrawLines(pen,new[]{new Point(274,y+11),new Point(282,y+11),new Point(282,y+19)});
-                    }
-                }
-            }
-            using (var pen=new Pen(line,1)) {
-                g.DrawLine(pen,20,top,296,top);
-                g.DrawRectangle(pen,0,0,Wide-1,Tall-1);
-            }
-            Color muted=dark ? Color.FromArgb(181,192,204) : sub;
             if (!busy && data!=null && data.Stale) {
-                Write(g,"刷新失败",muted,12.5f,18,top+6,94,20);
-                Write(g,"上次 "+data.Time.ToString("HH:mm"),muted,12,18,top+25,94,20);
+                Write(g,"刷新失败",sub,12.5f,17,top+4,98,20);
+                Write(g,"上次 "+data.Time.ToString("HH:mm"),sub,12,17,top+22,98,20);
             } else {
                 string status=busy ? "刷新中…" : data==null || data.Error!=null ? "稍后重试" : "刷新于 "+data.Time.ToString("HH:mm");
-                Write(g,status,muted,12.5f,18,top,94,52);
+                Write(g,status,sub,12.5f,17,top-2,99,52);
             }
-            using(var pen=new Pen(dark ? Color.FromArgb(73,83,97) : line,1))
-                g.DrawLine(pen,112,top+19,112,top+33);
-            using(var pen=new Pen(muted,1.2f)) {
+            using(var pen=new Pen(NewYear.Mix(paper,fg,24),1))
+                g.DrawLine(pen,114,top+17,114,top+31);
+            using(var pen=new Pen(sub,1.2f)) {
                 pen.StartCap=pen.EndCap=LineCap.Round;
                 pen.LineJoin=LineJoin.Round;
-                g.DrawArc(pen,125,top+20,12,12,224,298);
-                g.DrawLines(pen,new[]{new PointF(126.8f,top+18.8f),new PointF(126.8f,top+21.8f),new PointF(129.8f,top+21.8f)});
-                g.DrawLines(pen,new[]{new PointF(131,top+22.8f),new PointF(131,top+26),new PointF(133.2f,top+27.5f)});
+                g.DrawEllipse(pen,126,top+18,12,12);
+                g.DrawLines(pen,new[]{new PointF(132,top+20.8f),new PointF(132,top+24),new PointF(134.2f,top+25.5f)});
             }
-            Write(g,Minutes+"m",muted,12.5f,141,top,54,52);
-            Art.Box(g,hover==Target.Refresh ? line : soft,205,top+10,92,32,8);
-            using(var pen=new Pen(busy ? sub : fg,1.4f)) {
-                g.DrawArc(pen,228,top+21,10,10,5,300);
-                g.DrawLines(pen,new [] { new Point(234,top+24),new Point(238,top+24),new Point(238,top+20) });
-            }
-            Write(g,"刷新",busy ? sub : fg,13,242,top+10,38,32,align:StringAlignment.Center);
+            Write(g,Minutes+"m",sub,12.5f,141,top-2,45,52,latin:true);
+            int prop=(int)Prop.Camera+channel+(channel==4 && scene!=View.Daily ? 1 : 0);
+            DrawProp(g,(Prop)prop,202,top+24,42);
+            Color key=busy ? sub : hover==Target.Refresh ? paper : accent;
+            Art.Box(g,hover==Target.Refresh && !busy ? accent : skin.Face(dark),235,top+7,112,34,13);
+            faces.Paint(g,skin.Button,253,top+8,31);
+            Write(g,"刷新",key,13.2f,288,top+7,49,34,true,StringAlignment.Center);
+            DrawIllustrationDetails(g);
         }
     }
 }

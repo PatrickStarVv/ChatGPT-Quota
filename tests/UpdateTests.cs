@@ -61,8 +61,11 @@ namespace ChatGPTQuotaSetup
                 key.SetValue("UpdateRetryAt",2L,RegistryValueKind.QWord);
                 key.SetValue("LatestVersion","1.6.0");
                 key.SetValue("LatestNotes","1.6.0\nTest release notes");
+                key.SetValue(NewYear.Setting,4,RegistryValueKind.DWord);
             }
             Setup.FinishSettings(oldKey,newKey,false);
+            using(var key=Registry.CurrentUser.OpenSubKey(newKey))
+                Check(Object.Equals(key.GetValue(NewYear.Setting),4),"reinstall keeps the selected New Year episode");
             using(var key=Registry.CurrentUser.OpenSubKey(newKey))
                 Check(key.GetValue("UpdateCheckDays")==null && key.GetValue("LatestNotes")==null &&
                       Object.Equals(key.GetValue("TrayWindowMinutes"),300) &&
@@ -157,7 +160,11 @@ namespace ChatGPTQuotaSetup
             using(var appIcon=System.Drawing.Icon.ExtractAssociatedIcon(FileName))
             using(var bitmap=appIcon.ToBitmap()) {
                 var color=bitmap.GetPixel(bitmap.Width/2,bitmap.Height*3/4);
-                Check(color.A>200 && color.G>color.R+50 && color.B>color.R+50,"installed gauge icon available");
+                using(var referenceIcon=SetupArt.Draw(bitmap.Width,false)) {
+                    var sample=referenceIcon.GetPixel(bitmap.Width/2,bitmap.Height*3/4);
+                    Check(color.A>200 && color.B>color.R+40 && Math.Abs(sample.R-color.R)<12 &&
+                        Math.Abs(sample.G-color.G)<12 && Math.Abs(sample.B-color.B)<12,"installed New Year gauge matches the embedded artwork");
+                }
             }
         }
         [STAThread]

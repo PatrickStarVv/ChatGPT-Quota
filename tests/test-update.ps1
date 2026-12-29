@@ -106,7 +106,7 @@ class Legacy {
     $maintenance=$maintenance.Replace('()=>RemoveProduct(links.Options(true,false))','()=>Environment.GetEnvironmentVariable("QUOTA_TEST_CHOICE")=="fail" ? 1603 : RemoveProduct(links.Options(true,false))')
     if (!$maintenance.Contains(' ? 1603 : RemoveProduct') -or !$maintenance.Contains($testId) -or !$maintenance.Contains('QUOTA_TEST_CHOICE') -or $maintenance.Contains('15657FE8') -or $maintenance.Contains('SpecialFolder.DesktopDirectory')) {throw 'Wrong uninstall fixture'}
     Set-Content -LiteralPath $uiSource -Encoding UTF8 -Value $maintenance
-    & $compiler /target:winexe /win32icon:build\widget.ico "/out:$exe" @compilerArgs $source $uiSource /define:NO_UPDATE_CHECK,TRAY Quota.cs Display.cs SetupArt.cs Updates.cs
+    & $compiler /target:winexe /win32icon:build\widget.ico "/out:$exe" @compilerArgs $source $uiSource /define:NO_UPDATE_CHECK,TRAY Quota.cs Display.cs Channels.cs NewYear.cs SetupArt.cs Updates.cs /resource:art\Friends.png,Friends.png
     if ($LASTEXITCODE) { throw 'Tray build failed' }
     # v1.7.1 introduced the Uninstall link and the per-user Apps entry.
     $previous=@{}
@@ -126,7 +126,7 @@ class Legacy {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $testPackage -TestPackage
     if ($LASTEXITCODE) { throw 'New MSI failed' }
     $check=Join-Path $fixture 'UpdateTests.exe'
-    & $compiler /target:exe "/out:$check" /main:ChatGPTQuotaSetup.UpdateTests @compilerArgs Setup.cs Maintenance.cs SetupArt.cs ..\tests\UpdateTests.cs
+    & $compiler /target:exe "/out:$check" /main:ChatGPTQuotaSetup.UpdateTests @compilerArgs Setup.cs Maintenance.cs SetupArt.cs NewYear.cs /resource:art\Cover.jpg,Cover.jpg /resource:art\Treasure.jpg,Treasure.jpg ..\tests\UpdateTests.cs
     if ($LASTEXITCODE) { throw 'Test harness failed' }
     & $check $oldMsi $msi $runId $previous['1.6.0'] $previous['1.7.0'] $previous['1.7.2']
     if ($LASTEXITCODE) { throw 'Update test failed' }

@@ -169,6 +169,36 @@ namespace ChatGPTQuota
                    "missing limits never display fictitious percentages");
         }
 
+        static void CheckUsageFloor()
+        {
+            const string week=@"{""rateLimitsByLimitId"":{""codex"":{""primary"":{""usedPercent"":100,""windowDurationMins"":10080}}}}";
+            string allowedWeek=week.Insert(1,@"""ordinaryUsageAllowed"":true,");
+            var usable=Decode(allowedWeek);
+            Expect(usable.TrayRemaining(300)==1 && usable.Windows[0].Remaining==1 &&
+                   usable.Windows[0].usedPercent==100 && CompactTip(usable.Tip()).Contains("周额度1%"),
+                   "weekly quota still usable: show 1% everywhere without changing raw usage");
+            foreach(string flag in new[]{"false","null"})
+                Expect(Decode(allowedWeek.Replace("true",flag)).Remaining==0,
+                       "no minimum for ordinaryUsageAllowed="+flag);
+            Expect(Decode(week).Remaining==0,"missing usage permission keeps the previous calculation");
+
+            var pair=Decode(@"{""ordinaryUsageAllowed"":true,""rateLimits"":{
+                ""primary"":{""usedPercent"":99.6,""windowDurationMins"":300},
+                ""secondary"":{""usedPercent"":98,""windowDurationMins"":10080}}}");
+            Expect(pair.TrayRemaining(300)==1 && pair.TrayRemaining(10080)==2 &&
+                   CompactTip(pair.Tip()).Contains("5小时1%"),"only raise the near-zero window of a pair");
+            var other=Decode(@"{""ordinaryUsageAllowed"":true,""rateLimits"":{
+                ""primary"":{""usedPercent"":100,""windowDurationMins"":60},
+                ""secondary"":{""usedPercent"":100}}}");
+            Expect(other.Windows[0].Remaining==0 && other.Windows[1].Remaining==0,
+                   "other and unknown windows have no minimum");
+            foreach(int duration in new[]{298,299,301,302,10078,10079,10081,10082}) {
+                int expected=duration==299 || duration==301 || duration==10079 || duration==10081 ? 1 : 0;
+                Expect(Decode(allowedWeek.Replace("10080",duration.ToString())).Remaining==expected,
+                       "one-minute tolerance for plan window "+duration);
+            }
+        }
+
         static void CheckPopupPosition()
         {
             var work=new Rectangle(0,0,2560,1380);
@@ -261,7 +291,7 @@ namespace ChatGPTQuota
                        "all submenus open right when the widest fits");
 
                 // Reproduce WinForms restoring a selection after the item has lost the mouse.
-                var update=new ToolStripMenuItem("检查更新");
+                var update=new CheckMenuItem();
                 menu.Items.Add(update);
                 menu.PerformLayout();
                 foreach(var item in new ToolStripMenuItem[]{update,startup,exit,refresh}) {
@@ -270,6 +300,93 @@ namespace ChatGPTQuota
                     menu.LeaveRows();
                     Expect(!item.Selected && startup.Checked,"clear stale hover without toggling: "+item.Text);
                 }
+                var bounds=menu.Bounds;
+                var rowBounds=update.Bounds;
+                var next=new Version(Updates.Current.Major+1,7,10);
+                foreach(var result in new[]{Updates.Current,null,next}) {
+                    update.BeginCheck();
+                    menu.PerformLayout();
+                    Expect(update.Text=="检查中…" && !update.Enabled && menu.Bounds==bounds &&
+                           update.Bounds==rowBounds,"keep check row in place while waiting");
+                    update.FinishCheck(result);
+                    menu.PerformLayout();
+                    string expected=result==null ? "检查失败" : result==next ? "新版 v"+next : "已是最新版本";
+                    Expect(update.Text==expected && update.CanDownload==(result==next) &&
+                           update.Enabled==(result!=Updates.Current) && update.Bounds==rowBounds && menu.Bounds==bounds &&
+                           TrayMenu.TextWidth(expected,font)<=update.Width-2*inset,"inline menu result: "+expected);
+                    update.ResetCheck();
+                }
+                update.BeginCheck();
+                update.ResetCheck();
+                update.FinishCheck(next);
+                Expect(update.Enabled && !update.CanDownload && update.Text=="检查更新",
+                       "closing the menu discards late results");
+            }
+        }
+
+        static void CheckChannels()
+        {
+            var quota=new QuotaWindow { windowDurationMins=10080,usedPercent=50 };
+            var snap=new Snapshot {Windows=new[]{quota}};
+            int refreshes=0;
+            using(var card=new Card(delegate {refreshes++;})) {
+                card.Configure(snap,false,true,1);
+                Expect(Episode.Saved(4)==4 && Episode.Saved(5)==0 && Episode.Saved(-1)==0 && Episode.Saved(null)==0,
+                    "valid channel restored, invalid settings fall back to the first");
+                card.ClickAt(new Point(202,317));
+                Expect(card.StillName=="01-extra.jpg","camera changes the group portrait");
+                var pair=new Snapshot {Windows=new[]{new QuotaWindow {windowDurationMins=300,usedPercent=50},quota}};
+                foreach(float dpi in new[]{1f,1.25f,1.5f,2f})
+                foreach(var sample in new[]{snap,pair}) {
+                    card.Configure(sample,false,false,dpi);
+                    Action<int,int> click=(x,y)=>card.ClickAt(Point.Round(new PointF(x*dpi,y*dpi)));
+                    int markerY=sample==snap ? 241 : 342;
+                    string layout=" at "+dpi+" with "+sample.Windows.Length+" row(s)";
+                    click(216,171);
+                    click(195,markerY);
+                    if(sample==pair) click(180,241);
+                    Expect(card.StillName=="02.jpg","only the cake on the last row is active"+layout);
+                    click(180,markerY);
+                    Expect(card.StillName=="02-extra.jpg","clicking the cake opens the second picture"+layout);
+
+                    click(232,171);
+                    click(184,markerY-3);
+                    Expect(card.StillName=="03.jpg","the progress bar pan is decorative"+layout);
+                    click(27,111);
+                    click(43,143);
+                    Expect(card.StillName=="03.jpg","clicks beside the handle and bowl are ignored"+layout);
+                    click(32,133);
+                    Expect(card.StillName=="03-extra.jpg","the illustrated pan opens the third picture"+layout);
+                    click(184,markerY-3);
+                    Expect(card.StillName=="03-extra.jpg","the egg marker is decorative"+layout);
+                    click(32,133);
+                    click(125,95);
+                    Expect(card.StillName=="03-extra.jpg","the old pan position and paw are inactive"+layout);
+                    click(170,84);
+                    Expect(card.StillName=="03.jpg","the moved pan resets the third picture"+layout);
+                    click(39,111);
+                    Expect(card.StillName=="03-extra.jpg","clicking the pan handle also works"+layout);
+                    click(134,92);
+                    Expect(card.StillName=="03.jpg","the moved handle also resets the picture"+layout);
+                }
+                card.Configure(snap,false,false,1);
+                card.ClickAt(new Point(310,171));
+                quota.usedPercent=100;
+                card.Configure(snap,false,false,1);
+                card.ClickAt(new Point(30,241));
+                Expect(card.StillName=="04.jpg","neither 0% nor a click reveals the fourth picture");
+                card.Tune(4);
+                card.ClickAt(new Point(100,36));
+                Expect(card.StillName=="05.jpg","unlit attic does not skip the first step");
+                card.ClickAt(new Point(247,86));
+                Expect(card.StillName=="05-lit.jpg","castle lights turn on");
+                card.ClickAt(new Point(100,36));
+                Expect(card.StillName=="05-extra.jpg","lit attic opens final picture");
+                card.ClickAt(new Point(28,171));
+                Expect(card.StillName=="05.jpg","television resets the current channel");
+                card.ClickAt(new Point(310,171));
+                Expect(card.Channel==0 && refreshes==0 && quota.Remaining==0,
+                    "channel navigation wraps without changing quota or refreshing");
             }
         }
 
@@ -565,17 +682,14 @@ namespace ChatGPTQuota
                 Expect(Art.Level(19,light)!=Art.Level(20,light) && Art.Level(49,light)!=Art.Level(50,light),
                        "thresholds at 20 and 50, light="+light);
             }
-            using (var tile=Art.Tile(93,20)) {
-                int top=20, bottom=0, left=20, right=0;
-                double ink=0;
+            foreach (int n in new[]{24,44,74,84,94,93})
+            using (var tile=Art.Tile(n,20)) {
+                int top=20, bottom=-1;
                 for (int y=0;y<20;y++) for (int x=0;x<20;x++) {
-                    int a=tile.GetPixel(x,y).A;
-                    if (a==0) continue;
+                    if (tile.GetPixel(x,y).A<12) continue;
                     top=Math.Min(top,y); bottom=Math.Max(bottom,y);
-                    left=Math.Min(left,x); right=Math.Max(right,x);
-                    ink+=a/255.0;
                 }
-                Console.WriteLine("93 at 125%: {0} x {1} pixels, ink {2:F1}",right-left+1,bottom-top+1,ink);
+                Expect(top==3 && bottom==17,n+" stays on the same 15 pixel rows at 125%");
             }
             int[] sizes={16,20,24,28,32};
             foreach (int size in sizes)
@@ -677,8 +791,10 @@ namespace ChatGPTQuota
             }
             Application.EnableVisualStyles();
             CheckTraySelection();
+            CheckUsageFloor();
             CheckPopupPosition();
             CheckTrayMenu();
+            CheckChannels();
             CheckCancellation();
             CheckUpdates();
             CheckStaleQuota();
@@ -799,20 +915,16 @@ namespace ChatGPTQuota
                         if (panel.Height!=height || updates!=before+1 || ignores!=before+1 || clicked!=1) throw new Exception("hidden update link");
                     }
                     Expect(updates==3 && ignores==3,"ignore and download on weekly, dual and error panels at "+dpi);
-                    foreach(var result in new[]{UpdateStep.Current,UpdateStep.CheckFailed}) {
-                        panel.UpdateVersion=result==UpdateStep.Current ? null : "1.10.0";
-                        panel.SetUpdateStep(result);
-                        panel.Configure(single,false,true,dpi);
-                        int y=(int)(173*dpi);
-                        panel.ClickAt(new Point((int)(170*dpi),y));
-                        panel.ClickAt(new Point((int)(250*dpi),y));
-                        Expect(panel.ShowingCheckResult && panel.Height==initialBounds.Height+40*dpi &&
-                               panel.AccessibleDescription.StartsWith(result==UpdateStep.Current ? "已是最新版本" : "检查更新失败") &&
-                               updates==3 && ignores==3,"read-only check result "+result+" at "+dpi);
-                    }
-                    panel.SetUpdateStep(UpdateStep.Available);
                     panel.UpdateVersion="1.10.0";
                     panel.Configure(single,false,true,dpi);
+                    var keyDown=typeof(Control).GetMethod("OnKeyDown",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+                    foreach(var modifier in new[]{Keys.Control,Keys.Alt,Keys.Shift,Keys.Control|Keys.Shift})
+                    foreach(var key in new[]{Keys.F5,Keys.Enter,Keys.U,Keys.I})
+                        keyDown.Invoke(panel,new object[]{new KeyEventArgs(modifier|key)});
+                    Expect(clicked==1 && ignores==3 && updates==3,"modified keys do not trigger actions at "+dpi);
+                    foreach(var key in new[]{Keys.F5,Keys.Enter,Keys.U,Keys.I})
+                        keyDown.Invoke(panel,new object[]{new KeyEventArgs(key)});
+                    Expect(clicked==3 && ignores==4 && updates==4,"plain panel keys still work at "+dpi);
                     Expect(panel.AccessibleDescription.Contains("前往下载") && panel.AccessibleDescription.Contains("忽略此版本"),
                            "release action labels at "+dpi);
                     if (dpi==1.25f) {
@@ -833,21 +945,21 @@ namespace ChatGPTQuota
             pair.Windows[0].resetsAt=sampleTime.AddHours(2).AddMinutes(39).AddSeconds(30).ToUnixTimeSeconds();
             pair.Windows[1].usedPercent=82;
             pair.Windows[1].resetsAt=sampleTime.AddDays(3).AddHours(4).AddMinutes(2).ToUnixTimeSeconds();
-            using(var img=new Bitmap(852,510))
+            using(var img=new Bitmap(960,686))
             using(var g=Graphics.FromImage(img))
             using(var card=new Card(delegate {})) {
                 g.Clear(Color.FromArgb(215,219,225));
                 using (var dark=new SolidBrush(Color.FromArgb(29,33,43)))
-                    g.FillRectangle(dark,0,404,img.Width,45);
-                g.FillRectangle(Brushes.WhiteSmoke,0,449,img.Width,61);
+                    g.FillRectangle(dark,0,576,img.Width,45);
+                g.FillRectangle(Brushes.WhiteSmoke,0,621,img.Width,65);
                 int x=20;
                 foreach(int n in new [] {-1,0,7,10,25,36,48,59,62,75,83,95,99,100}) {
                     using(var icon=Art.TrayIcon(n,false,20))
                     using(var big=Art.TrayIcon(n,true,32)) {
-                        g.DrawIconUnstretched(icon,new Rectangle(x+6,417,20,20));
-                        g.DrawIconUnstretched(big,new Rectangle(x,461,32,32));
+                        g.DrawIconUnstretched(icon,new Rectangle(x+6,589,20,20));
+                        g.DrawIconUnstretched(big,new Rectangle(x,633,32,32));
                     }
-                    x+=59;
+                    x+=67;
                 }
                 x=20;
                 foreach(var snap in new[]{single,pair}) {
@@ -855,9 +967,9 @@ namespace ChatGPTQuota
                     card.CreateControl();
                     using(var bmp=new Bitmap(card.Width,card.Height)) {
                         card.DrawToBitmap(bmp,card.ClientRectangle);
-                        g.DrawImageUnscaled(bmp,x,410-card.Height-10);
+                        g.DrawImageUnscaled(bmp,x,568-card.Height);
                     }
-                    x+=415;
+                    x+=470;
                 }
                 img.Save(args[0],ImageFormat.Png);
             }

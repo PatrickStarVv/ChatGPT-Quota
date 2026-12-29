@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Runtime.InteropServices;
@@ -16,6 +17,129 @@ namespace ChatGPTQuotaSetup
 {
     internal sealed partial class Setup : Form
     {
+        // TODO(v1.7.5): 移除寻宝券、赞助字样和 Treasure.jpg 资源，去掉 ShowCompletion 的
+        // challenge 分支，恢复“小组件已启动，可在任务栏右下角查看额度。”及未启动时的原提示。
+        const string ChallengeTitle="来青青草原找彩蛋吧！";
+        const string ChallengeCaption="5 个频道各藏一个，能找齐吗？";
+        static void ShowChallenge(Control page)
+        {
+            float scale=page.Width/484f;
+            Func<int,int> px=n=>(int)Math.Round(n*scale);
+            var message=page.Controls["Message"];
+            message.Hide();
+            var ticket=new Panel {
+                Name="Challenge",BackColor=Color.White,BackgroundImageLayout=ImageLayout.None,
+                AccessibleName=ChallengeTitle+ChallengeCaption
+            };
+            ticket.SetBounds(message.Left,px(52),message.Width,px(126));
+            ticket.BackgroundImage=DrawChallenge(ticket.ClientSize);
+            ticket.Disposed+=delegate {ticket.BackgroundImage.Dispose();};
+            var notes=new LinkLabel {
+                Name="ReleaseNotes",Text="奖励详见 GitHub 更新日志",
+                TextAlign=ContentAlignment.MiddleCenter,BackColor=Color.Transparent,
+                LinkColor=Color.White,ActiveLinkColor=NewYear.Year,
+                LinkBehavior=LinkBehavior.HoverUnderline,Font=new Font("Microsoft YaHei UI",10f,FontStyle.Bold)
+            };
+            notes.SetBounds(px(119),px(80),px(194),px(30));
+            notes.LinkClicked+=delegate {
+                try {
+                    using(Process.Start(new ProcessStartInfo("https://github.com/PatrickStarVv/ChatGPT-Quota/releases/tag/v"+Release)
+                        {UseShellExecute=true})) {}
+                } catch(Exception) {notes.Text="请访问 GitHub 发布页";notes.ForeColor=Color.White;notes.Links.Clear();}
+            };
+            ticket.Controls.Add(notes);
+            page.Controls.Add(ticket);
+
+            var done=page.Controls["Primary"];
+            var credit=new Panel {
+                Name="Sponsor",AccessibleRole=AccessibleRole.StaticText,
+                AccessibleName="本次奖励由知有赞助。活动最终解释权归 ChatGPT Quota 项目组所有。"
+            };
+            credit.SetBounds(message.Left,page.Height-px(60),done.Left-message.Left-px(12),px(55));
+            credit.Paint+=PaintSponsor;
+            page.Controls.Add(credit);
+        }
+
+        // 在安装器内按当前 DPI 绘制一次，无需动画或外部字体。
+        static Bitmap DrawChallenge(Size size)
+        {
+            var picture=new Bitmap(size.Width,size.Height);
+            using(var g=Graphics.FromImage(picture))
+            using(var stream=typeof(Setup).Assembly.GetManifestResourceStream("Treasure.jpg"))
+            using(var scene=Image.FromStream(stream))
+            using(var shape=new GraphicsPath())
+            using(var font=new Font("Microsoft YaHei UI",13.5f,GraphicsUnit.Pixel))
+            using(var format=new StringFormat {Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
+            using(var brush=new SolidBrush(NewYear.RGB(0x364863)))
+            using(var pen=new Pen(Color.White,5f)) {
+                g.Clear(Color.White);
+                g.ScaleTransform(size.Width/432f,size.Height/126f);
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode=PixelOffsetMode.Half;
+                g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                shape.AddArc(0,0,28,28,180,90);
+                shape.AddArc(404,0,28,28,270,90);
+                shape.AddArc(404,98,28,28,0,90);
+                shape.AddArc(0,98,28,28,90,90);
+                shape.CloseFigure();
+                using(var fill=new TextureBrush(scene)) {
+                    fill.TranslateTransform(0,-13);
+                    fill.ScaleTransform(432f/scene.Width,432f/scene.Width);
+                    g.FillPath(fill,shape);
+                }
+                shape.Reset();
+                pen.LineJoin=LineJoin.Round;
+                shape.AddString(ChallengeTitle,font.FontFamily,(int)FontStyle.Bold,20,new PointF(221,34),format);
+                g.DrawPath(pen,shape);
+                pen.Color=NewYear.RGB(0x45322A);
+                pen.Width=2.7f;
+                g.DrawPath(pen,shape);
+                brush.Color=NewYear.RGB(0xFFCA42);
+                g.FillPath(brush,shape);
+                brush.Color=NewYear.RGB(0x424356);
+                g.DrawString(ChallengeCaption,font,brush,new PointF(216,62),format);
+                shape.Reset();
+                shape.AddArc(119,80,30,30,90,180);
+                shape.AddArc(283,80,30,30,270,180);
+                shape.CloseFigure();
+                brush.Color=Accent;
+                g.FillPath(brush,shape);
+            }
+            return picture;
+        }
+
+        // 仅在完成页绘制静态字标，不引入动画、计时器或额外字体。
+        static void PaintSponsor(object sender,PaintEventArgs e)
+        {
+            var g=e.Graphics;
+            var box=(Control)sender;
+            g.ScaleTransform(box.Width/312f,box.Height/55f);
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            using(var normal=new Font("Microsoft YaHei UI",13f,GraphicsUnit.Pixel))
+            using(var small=new Font(normal.FontFamily,11.5f,GraphicsUnit.Pixel))
+            using(var ink=new SolidBrush(NewYear.RGB(0x374364)))
+            using(var format=new StringFormat {LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap})
+            using(var letters=new GraphicsPath())
+            using(var edge=new Pen(NewYear.RGB(0x43234F),3.3f)) {
+                g.DrawString("本次奖励由",normal,ink,new RectangleF(-2,2,76,28),format);
+                g.DrawString("赞助",normal,ink,new RectangleF(132,2,54,28),format);
+                ink.Color=NewYear.RGB(0x5D697B);
+                g.DrawString("活动最终解释权归 ChatGPT Quota 项目组所有",small,ink,new RectangleF(-2,30,314,22),format);
+                NewYear.Star(g,71,9,4,NewYear.RGB(0xEC9130));
+                NewYear.Star(g,127,23,4.5f,NewYear.RGB(0xFFA635));
+                g.TranslateTransform(99,16);
+                g.RotateTransform(-5);
+                format.Alignment=StringAlignment.Center;
+                letters.AddString("知有",normal.FontFamily,(int)FontStyle.Bold,23,PointF.Empty,format);
+                edge.LineJoin=LineJoin.Round;
+                g.DrawPath(edge,letters);
+                ink.Color=NewYear.Year;
+                g.FillPath(ink,letters);
+            }
+        }
+
         static string DefaultFolder()
         {
             return Path.Combine(Directory.Exists(@"D:\") ? @"D:\" :
@@ -26,11 +150,12 @@ namespace ChatGPTQuotaSetup
             string parent=Path.GetDirectoryName(location.TrimEnd(Path.DirectorySeparatorChar));
             return String.IsNullOrEmpty(parent) ? DefaultFolder() : Path.Combine(parent,AppId);
         }
-        readonly TextBox path = new TextBox();
+        readonly NewYearBanner banner=new NewYearBanner();
+        readonly Control path;
+        readonly Label hint;
         readonly ToolTip pathTip = new ToolTip();
         readonly CheckBox startup = new CheckBox(), desktop = new CheckBox(), launch = new CheckBox();
         readonly Button action = new Button(), cancel = new Button(), browse = new Button(), remove = new Button();
-        readonly Color accent = Color.FromArgb(0,116,90);
         readonly Color muted = Color.FromArgb(86,99,112);
         readonly bool installed;
         readonly bool legacy;
@@ -42,6 +167,7 @@ namespace ChatGPTQuotaSetup
         bool busy;
 
         const int Edge=26, Wide=484, RightEdge=Wide-Edge;
+        const int PathTop=136, PathHeight=31;
         int Pixels(int x) { return (int)Math.Round(x*scale); }
         int Horizontal(int x) { return x<=Wide/2 ? Pixels(x) : ClientSize.Width-Pixels(Wide-x); }
         T Add<T>(T c,string text,int x,int y,int width,int height,float fontSize=10,bool bold=false) where T:Control
@@ -57,30 +183,57 @@ namespace ChatGPTQuotaSetup
         {
             Add(new Label {ForeColor=color,TextAlign=ContentAlignment.MiddleLeft,BackColor=Color.Transparent},s,x,y,w,h,size,bold);
         }
-        void Note(string text,int y)
+        Label Note(string text,int y)
         {
             // Leave room for the label's built-in text padding.
             var note=Add(new Label {ForeColor=muted,TextAlign=ContentAlignment.MiddleLeft},text,Edge,y,RightEdge-Edge,22,9);
             note.Left-=Pixels(3);
+            return note;
+        }
+        // Keep the final folder visible without wrapping long paths onto a second line.
+        sealed class PathLabel : Label
+        {
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var bounds=ClientRectangle;
+                bounds.Inflate(-Padding.Left,0);
+                TextRenderer.DrawText(e.Graphics,Text,Font,bounds,ForeColor,TextFormatFlags.SingleLine |
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.PathEllipsis | TextFormatFlags.EndEllipsis |
+                    TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            }
+        }
+        Control PathField(string directory,bool editable)
+        {
+            int inset=Pixels(8);
+            if(!editable)
+                return Add(new PathLabel {
+                    UseMnemonic=false,BackColor=Color.FromArgb(243,246,248),Padding=new Padding(inset,0,inset,0)
+                },directory,Edge,PathTop,RightEdge-Edge,PathHeight);
+
+            // Center the native single-line editor without changing selection or keyboard behavior.
+            var frame=Add(new Panel {Cursor=Cursors.IBeam,BackColor=SystemColors.Window},"",Edge,PathTop,344,PathHeight);
+            var editor=new TextBox {Text=directory,AccessibleName="安装位置",BorderStyle=BorderStyle.None};
+            frame.Controls.Add(editor);
+            editor.SetBounds(inset,(frame.Height-editor.Height)/2,frame.Width-2*inset,editor.Height);
+            frame.Paint+=delegate(object sender,PaintEventArgs e) {
+                ControlPaint.DrawBorder(e.Graphics,frame.ClientRectangle,
+                    editor.Focused ? Accent : Color.FromArgb(174,186,195),ButtonBorderStyle.Solid);
+            };
+            frame.MouseDown+=delegate { editor.Focus(); };
+            editor.Enter+=delegate { frame.Invalidate(); };
+            editor.Leave+=delegate { frame.Invalidate(); };
+            return editor;
         }
         void UpdatePathTip()
         {
-            var flags=TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
-            bool clipped=TextRenderer.MeasureText(path.Text,path.Font,Size.Empty,flags).Width>path.ClientSize.Width;
+            var flags=TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+            bool clipped=TextRenderer.MeasureText(path.Text,path.Font,Size.Empty,flags).Width>path.ClientSize.Width-path.Padding.Horizontal;
             pathTip.SetToolTip(path,clipped ? path.Text : null);
         }
         protected override void Dispose(bool disposing)
         {
-            if(disposing) pathTip.Dispose();
+            if(disposing) {pathTip.Dispose();banner.Dispose();}
             base.Dispose(disposing);
-        }
-        void Style(Button b, bool primary)
-        {
-            b.FlatStyle=FlatStyle.Flat;
-            b.BackColor=primary ? accent : Color.White;
-            b.ForeColor=primary ? Color.White : ForeColor;
-            b.FlatAppearance.BorderColor=primary ? accent : Color.FromArgb(200,208,213);
-            b.Cursor=Cursors.Hand;
         }
         Setup(string version,string location,string folder)
         {
@@ -104,9 +257,9 @@ namespace ChatGPTQuotaSetup
             Text=DisplayName+"  ·  安装与卸载";
             using(var g=CreateGraphics()) scale=g.DpiX/96f;
             ClientSize=new Size(Pixels(Wide),Pixels(348));
-            Caption(DisplayName,79,20,300,34,15,true,ForeColor);
-            var license=Add(new LinkLabel {LinkColor=accent,LinkBehavior=LinkBehavior.HoverUnderline,TextAlign=ContentAlignment.TopRight},
-                "GPL-3.0",RightEdge-72,32,72,22,9);
+            Caption(DisplayName,Edge-4,17,240,35,16,true,NewYear.Title);
+            var license=Add(new LinkLabel {LinkColor=Accent,LinkBehavior=LinkBehavior.HoverUnderline,TextAlign=ContentAlignment.TopRight},
+                "GPL-3.0",RightEdge-72,107,72,22,9);
             license.Left+=Math.Max(5,Pixels(4)); // LinkLabel includes trailing text padding.
             license.LinkClicked+=delegate {
                 using(var dialog=new Form {Text=DisplayName+"  ·  GPL-3.0",StartPosition=FormStartPosition.CenterParent,
@@ -119,17 +272,13 @@ namespace ChatGPTQuotaSetup
                 }
             };
             string versions=upgrade ? "v"+version+" → v"+Release : "v"+Release+(installed && canInstall ? "   已安装" : "");
-            Add(new Label {Name="VersionLine",ForeColor=muted,TextAlign=ContentAlignment.MiddleLeft},
-                "任务栏额度小组件   ·   "+versions,81,54,380,22,9);
-            Caption("安装位置",Edge-4,103,432,24,10,true,ForeColor);
-            Add(path,legacy ? MigrationFolder(location) : location,Edge,137,chooseFolder?344:RightEdge-Edge,29);
-            path.AutoSize=false;
-            path.Height=Pixels(29);
-            path.ReadOnly=!chooseFolder;
-            path.TextChanged+=delegate { UpdatePathTip(); };
+            Add(new Label {Name="VersionLine",BackColor=Color.Transparent,ForeColor=NewYear.Caption,TextAlign=ContentAlignment.MiddleLeft},
+                "任务栏额度小组件   ·   "+versions,Edge-3,52,287,22,9);
+            Caption(chooseFolder ? "安装位置" : "当前安装位置",Edge-4,103,320,24,10,true,ForeColor);
+            path=PathField(legacy ? MigrationFolder(location) : location,chooseFolder);
             UpdatePathTip();
             if (chooseFolder) {
-                Add(browse,"浏览…",RightEdge-79,136,79,31,9);
+                Add(browse,"浏览…",RightEdge-79,PathTop,79,PathHeight,9);
                 Style(browse,false);
                 browse.Click+=Browse;
                 Add(startup,"开机自启",Edge,174,RightEdge-Edge,24);
@@ -139,11 +288,18 @@ namespace ChatGPTQuotaSetup
                 Add(desktop,links.Conflict?"无法创建桌面快捷方式，已有文件会保留":"创建桌面快捷方式",Edge,(chooseFolder?201:182),RightEdge-Edge,24);
                 desktop.Enabled=!links.Conflict;
                 desktop.Checked=desktop.Enabled && links.Selected;
-                Add(launch,upgrade?"更新后启动":"安装后启动",Edge,(chooseFolder?228:213),RightEdge-Edge,24);
+                Add(launch,actionName+"后启动",Edge,(chooseFolder?228:216),RightEdge-Edge,24);
                 launch.Checked=true;
-                Note(legacy ? "本次更新会自动卸载旧版，保留原有设置。" :
+                string help=legacy ? "本次更新会自动卸载旧版，保留原有设置。" :
                      installed ? actionName+"时自动退出，保留原有设置。" :
-                     "仅为当前用户安装，沿用 ChatGPT 登录状态。",(chooseFolder?254:247));
+                     "仅为当前用户安装，沿用 ChatGPT 登录状态。";
+                hint=Note(help,254);
+                if(chooseFolder) path.TextChanged+=delegate {
+                    UpdatePathTip();
+                    if(hint.ForeColor==muted) return;
+                    hint.ForeColor=muted;
+                    hint.Text=help;
+                };
             } else {
                 Note("已安装 v"+version+"，请使用对应版本的安装包。",189);
                 Note("卸载时会自动退出小组件。",220);
@@ -177,15 +333,12 @@ namespace ChatGPTQuotaSetup
         {
             base.OnPaint(e);
             var g=e.Graphics;
+            banner.Paint(g,ClientSize.Width,Pixels(93),"Cover.jpg");
             using (var rule=new SolidBrush(Color.FromArgb(226,231,235))) {
                 int width=ClientSize.Width-2*Pixels(Edge);
                 g.FillRectangle(rule,Pixels(Edge),Pixels(93),width,Pixels(1));
                 g.FillRectangle(rule,Pixels(Edge),Pixels(283),width,Pixels(1));
             }
-            g.ScaleTransform(scale,scale);
-            g.SmoothingMode=SmoothingMode.AntiAlias;
-            using (var symbol=SetupArt.Draw(Math.Max(24,Pixels(50)),true))
-                g.DrawImage(symbol,new Rectangle(Edge-2,22,50,50));
         }
 
         void Browse(object sender,EventArgs e)
@@ -200,17 +353,32 @@ namespace ChatGPTQuotaSetup
             }
         }
 
-        static string ValidateDirectory(string input)
+        string PathError(string message)
         {
-            string dir=input.Trim();
+            hint.ForeColor=Color.FromArgb(169,50,54);
+            hint.Text=message;
+            ActiveControl=path;
+            return null;
+        }
+
+        string ReadDirectory()
+        {
+            string dir=path.Text.Trim();
             if (dir.Length<3 || !Char.IsLetter(dir[0]) || dir[1]!=':' || dir[2]!='\\' || dir.IndexOf('"')>=0 ||
-                dir.IndexOfAny(Path.GetInvalidPathChars())>=0)
-                throw new IOException(@"请输入本地完整目录，例如 D:\ChatGPT-Quota。");
-            dir=Path.GetFullPath(dir).TrimEnd('\\');
-            if (dir.Length<4 || dir.Length>215 || File.Exists(dir)) throw new IOException("请选择有效的安装文件夹。");
-            if (Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length>0)
-                throw new IOException("所选文件夹不是空目录，请选一个空目录或新目录，避免影响已有文件。");
-            return dir;
+                dir.IndexOfAny(Path.GetInvalidPathChars())>=0 || dir.IndexOfAny(new[]{'*','?',':'},2)>=0)
+                return PathError(@"请输入完整的本地路径，例如 D:\ChatGPT-Quota。");
+            try {
+                dir=Path.GetFullPath(dir).TrimEnd('\\');
+                if (dir.Length<4 || File.Exists(dir)) return PathError("请选择有效的安装文件夹。");
+                if (dir.Length>215) return PathError("安装路径过长，请选择更短的路径。");
+                if (!Directory.Exists(Path.GetPathRoot(dir))) return PathError("无法访问该磁盘，请选择其他位置。");
+                if (Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir).Any())
+                    return PathError("文件夹不为空，请选择空文件夹或新建文件夹。");
+                return dir;
+            } catch (UnauthorizedAccessException) { return PathError("无法访问该文件夹，请选择其他位置。"); }
+              catch (IOException) { return PathError("无法读取该路径，请选择其他位置。"); }
+              catch (ArgumentException) { return PathError("安装路径无效，请检查后重试。"); }
+              catch (NotSupportedException) { return PathError("安装路径无效，请检查后重试。"); }
         }
 
         [DllImport("msi.dll",CharSet=CharSet.Unicode)] static extern int MsiBeginTransaction(string name,int flags,out uint handle,out IntPtr evt);
@@ -334,7 +502,11 @@ namespace ChatGPTQuotaSetup
                 if(InstalledVersion()!=previousVersion) throw new IOException("已安装的版本有变化，请重新打开安装程序。");
                 string oldDir=installed ? InstalledFolder(legacy) : null;
                 string previousExe=installed ? Path.Combine(oldDir,legacy ? LegacyName : AppName) : null;
-                string dir=uninstall || (installed && !legacy) ? oldDir : ValidateDirectory(path.Text);
+                string dir=oldDir;
+                if(!uninstall && (!installed || legacy)) {
+                    dir=ReadDirectory();
+                    if(dir==null) return;
+                }
                 bool start=startup.Checked;
                 if(installed && !legacy && !uninstall) start=StartupEnabled(RunKey,AppId,previousExe);
                 bool launchAfter=launch.Checked;
@@ -397,13 +569,23 @@ namespace ChatGPTQuotaSetup
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 #if PREVIEW
-                foreach(string state in new[]{null,"1.7.2",Release}) {
+                foreach(string state in new[]{null,"1.7.3",Release}) {
                     using (var f=new Setup(state,DefaultFolder(),Path.GetFullPath(@"build\preview-desktop"))) {
                         f.Opacity=0;
                         f.ShowInTaskbar=false;
                         f.Show();
                         string name=state==null ? "install" : state==Release ? "maintenance" : "upgrade";
                         Snapshot(f,name);
+                        if(state==null) {
+                            string original=f.path.Text,help=f.hint.Text;
+                            f.path.Text="ChatGPT-Quota";
+                            if(f.ReadDirectory()!=null || f.ActiveControl!=f.path || f.hint.Text==help)
+                                throw new InvalidOperationException("Expected inline path feedback.");
+                            Snapshot(f,"install-path-error");
+                            f.path.Text=original;
+                            if(f.hint.Text!=help || f.hint.ForeColor!=f.muted)
+                                throw new InvalidOperationException("Path hint did not reset.");
+                        }
                         ShowResult(f,f.actionName+"失败",ErrorText(1618),delegate {});
                         Snapshot(f,name+"-failed");
                         ((Button)f.Controls["Result"].Controls["Back"]).PerformClick();

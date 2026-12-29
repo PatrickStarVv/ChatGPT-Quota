@@ -1,8 +1,10 @@
-param([switch]$Publish, [string]$Notes)
+param([switch]$Publish, [string]$Notes, [string]$ReleaseName)
 $ErrorActionPreference = 'Stop'
 
 if ($Publish -and [string]::IsNullOrWhiteSpace($Notes)) { throw 'Supply release notes with -Publish -Notes "..."' }
-if (!$Publish -and $PSBoundParameters.ContainsKey('Notes')) { throw '-Notes requires -Publish.' }
+if (!$Publish -and ($PSBoundParameters.ContainsKey('Notes') -or $PSBoundParameters.ContainsKey('ReleaseName'))) {
+    throw '-Notes and -ReleaseName require -Publish.'
+}
 
 function Get-ReleaseCommit {
     $branch = git -C $PSScriptRoot branch --show-current
@@ -30,13 +32,17 @@ if ($Publish) {
 Push-Location -LiteralPath (Join-Path $PSScriptRoot 'src')
 try {
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $common = @('/nologo','/optimize+','/codepage:65001','/win32manifest:app.manifest','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','Quota.cs','Display.cs','SetupArt.cs','Updates.cs')
+    $common = @('/nologo','/optimize+','/codepage:65001','/win32manifest:app.manifest','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','Quota.cs','Display.cs','Channels.cs','SetupArt.cs','NewYear.cs','Updates.cs',
+        '/resource:art\Friends.png,Friends.png','/resource:art\Props.png,Props.png')
+    foreach($image in Get-ChildItem -LiteralPath .\art -Filter '0*.jpg' -File) {
+        $common+="/resource:art\$($image.Name),$($image.Name)"
+    }
     [void][System.IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot 'src\build'))
     & $compiler /target:exe /out:build\Tests.exe @common ..\tests\Tests.cs
     if ($LASTEXITCODE) { throw 'Test build failed' }
     & .\build\Tests.exe build\preview.png
     if ($LASTEXITCODE) { throw 'Test failed' }
-    & $compiler /nologo /target:exe /define:ARTBUILD /out:build\SetupArt.exe /r:System.Drawing.dll SetupArt.cs
+    & $compiler /nologo /target:exe /define:ARTBUILD /out:build\SetupArt.exe /r:System.Drawing.dll /codepage:65001 SetupArt.cs NewYear.cs
     if ($LASTEXITCODE) {throw 'Icon tool build failed'}
     & .\build\SetupArt.exe
     if ($LASTEXITCODE) {throw 'Icon generation failed'}
@@ -45,7 +51,7 @@ try {
     if ($LASTEXITCODE) { throw 'Compilation failed' }
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\package.ps1
     if ($LASTEXITCODE) {throw 'MSI build failed'}
-    $common=@('/nologo','/optimize+','/codepage:65001','/win32manifest:app.manifest','/win32icon:build\setup.ico','/resource:..\LICENSE,LICENSE','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','Setup.cs','Maintenance.cs','SetupArt.cs')
+    $common=@('/nologo','/optimize+','/codepage:65001','/win32manifest:app.manifest','/win32icon:build\setup.ico','/resource:..\LICENSE,LICENSE','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','Setup.cs','Maintenance.cs','SetupArt.cs','NewYear.cs','/resource:art\Cover.jpg,Cover.jpg','/resource:art\Treasure.jpg,Treasure.jpg')
     & $compiler /target:exe /define:PREVIEW /out:build\SetupPreview.exe @common
     if ($LASTEXITCODE) {throw 'Preview build failed'}
     & .\build\SetupPreview.exe
@@ -79,7 +85,9 @@ $head = & $gh api "repos/$repo/commits/main" --jq .sha
 if ($LASTEXITCODE -or $head -ne $commit) { throw 'Remote main differs from the tested commit.' }
 # Preserve Chinese text, quotes and Markdown when piping notes from Windows PowerShell.
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
-$Notes.Trim() | & $gh release create $tag $installer -R $repo --target $commit --title "ChatGPT Quota $tag" --notes-file - --latest
+$title = "ChatGPT Quota $tag"
+if (![string]::IsNullOrWhiteSpace($ReleaseName)) { $title += " $([char]0xB7) $($ReleaseName.Trim())" }
+$Notes.Trim() | & $gh release create $tag $installer -R $repo --target $commit --title $title --notes-file - --latest
 if ($LASTEXITCODE) { throw "Check GitHub for an incomplete $tag release." }
 $asset = & $gh api "repos/$repo/releases/latest" --jq '[.tag_name,.assets[0].name,.assets[0].digest] | @tsv'
 if ($LASTEXITCODE -or $asset -ne "$tag`t$([IO.Path]::GetFileName($installer))`tsha256:$digest") {
