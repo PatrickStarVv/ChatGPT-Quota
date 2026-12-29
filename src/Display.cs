@@ -823,7 +823,13 @@ namespace ChatGPTQuota
             }
             if (!busy && p.X>=235*scale && p.X<347*scale &&
                 p.Y>=(FooterTop+7)*scale && p.Y<(FooterTop+41)*scale) return Target.Refresh;
-            return DetailAt(p);
+            return Target.None;
+        }
+        // Only test hidden details for presses and releases, never for hover.
+        Target HitAt(Point p)
+        {
+            var button=ButtonAt(p);
+            return button==Target.None ? DetailAt(p) : button;
         }
         internal void ClickAt(Point p)
         {
@@ -832,7 +838,7 @@ namespace ChatGPTQuota
                 Tune(station==Episode.Guide.Length ? channel+1 : station);
                 return;
             }
-            var button=ButtonAt(p);
+            var button=HitAt(p);
             if (button==Target.Refresh) refresh();
             else if (button==Target.Ignore && IgnoreClicked!=null) IgnoreClicked();
             else if (button==Target.Update && UpdateClicked!=null) UpdateClicked();

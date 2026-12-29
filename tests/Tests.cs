@@ -330,9 +330,18 @@ namespace ChatGPTQuota
             var snap=new Snapshot {Windows=new[]{quota}};
             int refreshes=0;
             using(var card=new Card(delegate {refreshes++;})) {
+                var move=typeof(Card).GetMethod("OnMouseMove",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+                Action<int,int,Cursor> cursorAt=(x,y,expected)=>{
+                    move.Invoke(card,new object[]{new MouseEventArgs(MouseButtons.None,0,x,y,0)});
+                    Expect(card.Cursor==expected,"channel "+(card.Channel+1)+" cursor at "+x+","+y);
+                };
                 card.Configure(snap,false,true,1);
                 Expect(Episode.Saved(4)==4 && Episode.Saved(5)==0 && Episode.Saved(-1)==0 && Episode.Saved(null)==0,
                     "valid channel restored, invalid settings fall back to the first");
+                cursorAt(310,171,Cursors.Hand);
+                cursorAt(202,317,Cursors.Default);
+                cursorAt(277,317,Cursors.Hand);
+                cursorAt(202,317,Cursors.Default);
                 card.ClickAt(new Point(202,317));
                 Expect(card.StillName=="01-extra.jpg","camera changes the group portrait");
                 var pair=new Snapshot {Windows=new[]{new QuotaWindow {windowDurationMins=300,usedPercent=50},quota}};
@@ -343,6 +352,7 @@ namespace ChatGPTQuota
                     int markerY=sample==snap ? 241 : 342;
                     string layout=" at "+dpi+" with "+sample.Windows.Length+" row(s)";
                     click(216,171);
+                    cursorAt((int)(180*dpi),(int)(markerY*dpi),Cursors.Default);
                     click(195,markerY);
                     if(sample==pair) click(180,241);
                     Expect(card.StillName=="02.jpg","only the cake on the last row is active"+layout);
@@ -350,6 +360,7 @@ namespace ChatGPTQuota
                     Expect(card.StillName=="02-extra.jpg","clicking the cake opens the second picture"+layout);
 
                     click(232,171);
+                    cursorAt((int)(32*dpi),(int)(133*dpi),Cursors.Default);
                     click(184,markerY-3);
                     Expect(card.StillName=="03.jpg","the progress bar pan is decorative"+layout);
                     click(27,111);
@@ -373,13 +384,16 @@ namespace ChatGPTQuota
                 card.ClickAt(new Point(310,171));
                 quota.usedPercent=100;
                 card.Configure(snap,false,false,1);
+                cursorAt(30,241,Cursors.Default);
                 card.ClickAt(new Point(30,241));
                 Expect(card.StillName=="04.jpg","neither 0% nor a click reveals the fourth picture");
                 card.Tune(4);
+                cursorAt(247,86,Cursors.Default);
                 card.ClickAt(new Point(100,36));
                 Expect(card.StillName=="05.jpg","unlit attic does not skip the first step");
                 card.ClickAt(new Point(247,86));
                 Expect(card.StillName=="05-lit.jpg","castle lights turn on");
+                cursorAt(100,36,Cursors.Default);
                 card.ClickAt(new Point(100,36));
                 Expect(card.StillName=="05-extra.jpg","lit attic opens final picture");
                 card.ClickAt(new Point(28,171));

@@ -147,12 +147,12 @@ namespace ChatGPTQuota
             base.OnMouseDown(e);
             if(e.Button!=MouseButtons.Left) return;
             CancelInput();
-            pressed=ButtonAt(e.Location);
+            pressed=HitAt(e.Location);
             pressedStation=StationAt(e.Location);
             if(pressed==Target.Hat) {
                 Capture=true;
                 hat=new PointF(e.X/scale,e.Y/scale);
-                Cursor=Cursors.SizeAll;
+                SetHover(Target.None);
                 Invalidate();
             }
         }
@@ -169,7 +169,6 @@ namespace ChatGPTQuota
                 return;
             }
             hat=new PointF(e.X/scale,e.Y/scale);
-            Cursor=OverWolf(hat) ? Cursors.Hand : Cursors.SizeAll;
             Invalidate();
         }
 
@@ -183,11 +182,9 @@ namespace ChatGPTQuota
             if(before==Target.Hat) {
                 if(channel==3 && OverWolf(new PointF(e.X/scale,e.Y/scale))) SwitchView(View.Extra);
                 if(Capture) Capture=false;
-                Cursor=Cursors.Default;
-                hover=Target.None;
                 Invalidate();
             } else if((station>=0 && station==StationAt(e.Location)) ||
-                      (before!=Target.None && before==ButtonAt(e.Location))) {
+                      (before!=Target.None && before==HitAt(e.Location))) {
                 ClickAt(e.Location);
             }
             SetHover(ButtonAt(e.Location),StationAt(e.Location));
@@ -198,8 +195,7 @@ namespace ChatGPTQuota
             base.OnMouseCaptureChanged(e);
             if(!Capture && (pressed!=Target.None || pressedStation>=0)) {
                 CancelInput();
-                Cursor=Cursors.Default;
-                hover=Target.None;
+                SetHover(Target.None);
                 Invalidate();
             }
         }

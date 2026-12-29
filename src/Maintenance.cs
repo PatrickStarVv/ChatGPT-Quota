@@ -9,7 +9,7 @@ using System.Threading;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("ChatGPT Quota")]
-[assembly: System.Reflection.AssemblyVersion("1.7.4.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.5.0")]
 
 namespace ChatGPTQuotaSetup
 {
@@ -287,7 +287,7 @@ namespace ChatGPTQuotaSetup
             string detail=operation=="卸载" ? (clear ? "小组件设置已清除。" : "小组件设置已保留。") :
                 launch ? "小组件已启动，可在任务栏右下角查看额度。" : "可从安装目录启动小组件。";
             bool attention=!String.IsNullOrWhiteSpace(warning);
-            // TODO(v1.7.5): 去掉 challenge 布局和活动入口，重新显示上方的正常启动说明。
+            // TODO(下一常规版): 去掉 challenge 布局和活动入口，重新显示上方的正常启动说明。
             bool challenge=!compact && !attention && status==0 && operation!="卸载";
             ShowResult(host,operation+"完成",attention ? warning.Trim() : detail,null,attention,compact,challenge);
 #if !TRAY

@@ -17,7 +17,7 @@ namespace ChatGPTQuotaSetup
 {
     internal sealed partial class Setup : Form
     {
-        // TODO(v1.7.5): 移除寻宝券、赞助字样和 Treasure.jpg 资源，去掉 ShowCompletion 的
+        // TODO(下一常规版): 移除寻宝券、赞助字样和 Treasure.jpg 资源，去掉 ShowCompletion 的
         // challenge 分支，恢复“小组件已启动，可在任务栏右下角查看额度。”及未启动时的原提示。
         const string ChallengeTitle="来青青草原找彩蛋吧！";
         const string ChallengeCaption="5 个频道各藏一个，能找齐吗？";
@@ -569,7 +569,7 @@ namespace ChatGPTQuotaSetup
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 #if PREVIEW
-                foreach(string state in new[]{null,"1.7.3",Release}) {
+                foreach(string state in new[]{null,"1.7.4",Release}) {
                     using (var f=new Setup(state,DefaultFolder(),Path.GetFullPath(@"build\preview-desktop"))) {
                         f.Opacity=0;
                         f.ShowInTaskbar=false;
